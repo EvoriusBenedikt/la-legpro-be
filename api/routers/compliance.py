@@ -1391,16 +1391,29 @@ class _ComplianceCancelled(Exception):
 _COMPLIANCE_JOBS_LOCK = threading.Lock()
 _COMPLIANCE_JOBS: dict[str, dict[str, Any]] = {}
 _JOB_TTL_SECONDS = 3600
+_EXTRACT_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="cmp-extract")
+_ANALYZE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="cmp-analyze")
+
+
+def _cleanup_temp_path(path: str | None) -> None:
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except Exception:
+            pass
 
 
 def _prune_old_compliance_jobs() -> None:
     now = time.time()
-    stale = [
-        jid for jid, job in _COMPLIANCE_JOBS.items()
-        if job.get("finished_at") and (now - job["finished_at"]) > _JOB_TTL_SECONDS
-    ]
-    for jid in stale:
+    stale: list[tuple[str, str | None]] = []
+    for jid, job in _COMPLIANCE_JOBS.items():
+        finished_at = job.get("finished_at")
+        created_at = job.get("created_at", now)
+        if (finished_at and (now - finished_at) > _JOB_TTL_SECONDS) or ((now - created_at) > _JOB_TTL_SECONDS):
+            stale.append((jid, job.get("temp_path")))
+    for jid, temp_path in stale:
         _COMPLIANCE_JOBS.pop(jid, None)
+        _cleanup_temp_path(temp_path)
 
 
 def _save_compliance_upload(file: UploadFile) -> tuple[str, str]:
@@ -1823,14 +1836,6 @@ def _execute_compliance_pipeline(
     )
 
 
-def _cleanup_temp_path(path: str | None) -> None:
-    if path and os.path.exists(path):
-        try:
-            os.remove(path)
-        except Exception:
-            pass
-
-
 @router.post("/check-compliance/start")
 async def start_check_compliance(
     file: UploadFile = File(...),
@@ -1852,6 +1857,7 @@ async def start_check_compliance(
             "user_id": str(current_user["id"]),
             "status": "uploaded",
             "cancelled": False,
+            "created_at": time.time(),
             "temp_path": temp_path,
             "clean_filename": clean_filename,
             "use_ocr": use_ocr,
@@ -1944,9 +1950,13 @@ async def start_extract_compliance(
                     j["error"] = "Terjadi kesalahan saat mengekstrak dokumen."
                     j["finished_at"] = time.time()
         finally:
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["temp_path"] = None
             _cleanup_temp_path(temp_path)
 
-    threading.Thread(target=_worker, daemon=True).start()
+    _EXTRACT_POOL.submit(_worker)
     return {"job_id": job_id, "status": "extracting"}
 
 
@@ -2013,7 +2023,7 @@ async def start_analyze_compliance(
                     j["error"] = "Terjadi kesalahan internal saat menganalisis dokumen."
                     j["finished_at"] = time.time()
 
-    threading.Thread(target=_worker, daemon=True).start()
+    _ANALYZE_POOL.submit(_worker)
     return {"job_id": job_id, "status": "analyzing"}
 
 
@@ -2048,7 +2058,9 @@ async def cancel_check_compliance(
         if not job or job["user_id"] != str(current_user["id"]):
             raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
         job["cancelled"] = True
-        temp_to_clean = job.get("temp_path")
+        if job["status"] == "uploaded":
+            temp_to_clean = job.get("temp_path")
+            job["temp_path"] = None
         if job["status"] in ("uploaded", "extracting", "extracted", "analyzing"):
             job["status"] = "cancelled"
             job["finished_at"] = time.time()
