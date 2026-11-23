@@ -19,6 +19,7 @@ Two producers:
 ``dasar`` ("hukum" | "komersial") keeps legal claims visibly distinct from
 business judgement in the UI. Nothing here decides legality.
 """
+import concurrent.futures
 import re
 
 from services.llm_client import call_llm, extract_json
@@ -218,9 +219,12 @@ def sweep(results: list[dict], doc_type: str, pihak_kita: str,
         return 0
 
     caller = call or call_llm
-    filled = 0
-    for start in range(0, len(todo), SWEEP_BATCH):
-        batch = todo[start:start + SWEEP_BATCH]
+    batches = [
+        todo[start:start + SWEEP_BATCH]
+        for start in range(0, len(todo), SWEEP_BATCH)
+    ]
+
+    def _run_batch(batch: list[dict]) -> int:
         try:
             raw = caller(
                 [{"role": "user",
@@ -231,11 +235,19 @@ def sweep(results: list[dict], doc_type: str, pihak_kita: str,
             ans = extract_json(raw)
         except Exception as e:  # network / parse: keep the neutral placeholders
             print(f"[Favorability] sweep batch skipped: {e}")
-            continue
+            return 0
 
         rows = ans.get("posisi") if isinstance(ans, dict) else ans
         if not isinstance(rows, list):
             print("[Favorability] sweep reply has no 'posisi' list")
-            continue
-        filled += _merge_batch(batch, rows)
+            return 0
+        return _merge_batch(batch, rows)
+
+    if len(batches) == 1:
+        return _run_batch(batches[0])
+
+    filled = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(batches))) as pool:
+        for count in pool.map(_run_batch, batches):
+            filled += count
     return filled

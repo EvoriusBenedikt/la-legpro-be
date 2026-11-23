@@ -180,8 +180,10 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
     normalized = re.sub(r'[ \t]+\n', '\n', normalized)
     normalized = re.sub(r'\n{3,}', '\n\n', normalized)
 
+    _SEG_PREFIX_RE = re.compile(r'^\[seg_\d+\][ \t]*')
+
     SECTION_START_RE = re.compile(
-        r'(?im)^[ \t]*(?:'
+        r'(?im)^[ \t]*(?:\[seg_\d+\][ \t]*)?(?:'
         r'(?:pasal|pasa[il1]|article)[,\s]+([0-9a-z]{1,4})\b|'
         r'(?:lampiran|l[a\.\/\?]+m[p\?]+iran|i[\.\/]?[a\.\/\?]*t?m[p\?]+iran|annex|appendix)(?:[ \t]+([0-9a-z]{1,4}))?\b|'
         r'(ketentuan[ \t]+(?:tambahan|penutup|lain[-\s]?lain|peralihan))\b|'
@@ -203,10 +205,12 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
         if line_end == -1:
             line_end = len(normalized)
         full_line = normalized[line_start:line_end].strip()
+        line_body = _SEG_PREFIX_RE.sub('', full_line)
+        matched_body = _SEG_PREFIX_RE.sub('', m.group(0).strip())
 
-        if len(full_line) > 95:
+        if len(line_body) > 95:
             continue
-        if _PROSE_WORDS_RE.search(full_line):
+        if _PROSE_WORDS_RE.search(line_body):
             continue
 
         prev_text = normalized[max(0, line_start - 45):line_start].strip()
@@ -225,12 +229,12 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
                 upper_ratio = sum(1 for c in alpha_after if c.isupper()) / max(len(alpha_after), 1)
                 if upper_ratio < 0.6:
                     continue
-        elif m.group(0).strip().lower().startswith(('lampiran', 'l.', 'l/', 'i.', 'i/', 'annex', 'appendix')):
+        elif matched_body.lower().startswith(('lampiran', 'l.', 'l/', 'i.', 'i/', 'annex', 'appendix')):
             if lamp_tok is not None and not (_is_valid_pasal_num(lamp_tok) or lamp_tok.upper() in ('TR', 'A', 'B', 'C')):
                 continue
             after_lamp = full_line[m.end() - line_start:].strip()
             if after_lamp and not after_lamp.startswith((':', '-', '–', '.')):
-                alpha_line = [c for c in full_line if c.isalpha()]
+                alpha_line = [c for c in line_body if c.isalpha()]
                 upper_ratio = sum(1 for c in alpha_line if c.isupper()) / max(len(alpha_line), 1)
                 if upper_ratio < 0.65:
                     continue
@@ -248,7 +252,7 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
 
     if len(matches) < 2:
         UPPER_HEADING_RE = re.compile(
-            r'(?m)^[ \t]*(?:'
+            r'(?m)^[ \t]*(?:\[seg_\d+\][ \t]*)?(?:'
             r'(?:BAGIAN|BAB)\s+(?:[IVXLCDM]+|\d+)\b[^\n]{0,65}|'
             r'(?:[A-Z0-9]{1,3}[\.\)]\s+)?(?:'
             r'RINGKASAN\s+EKSEKUTIF|IDENTITAS\s+PARA\s+PIHAK|PARA\s+PIHAK|'
@@ -266,7 +270,7 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
         )
         upper_matches = [
             m for m in UPPER_HEADING_RE.finditer(normalized)
-            if len(m.group(0).strip()) <= 90 and not _PROSE_WORDS_RE.search(m.group(0))
+            if len(_SEG_PREFIX_RE.sub('', m.group(0).strip())) <= 90 and not _PROSE_WORDS_RE.search(m.group(0))
         ]
         if len(upper_matches) >= 2:
             matches = upper_matches
@@ -274,9 +278,9 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
     pasal_items = []
     seen_labels = set()
     for idx, match in enumerate(matches):
-        raw_matched = match.group(0).strip()
+        raw_matched = _SEG_PREFIX_RE.sub('', match.group(0).strip())
         lines = [l.strip() for l in normalized[match.start():match.start() + 140].splitlines() if l.strip()]
-        first_line = lines[0] if lines else raw_matched
+        first_line = _SEG_PREFIX_RE.sub('', lines[0]) if lines else raw_matched
         clean_heading = first_line if len(first_line) <= 85 else raw_matched
         pasal_label = _normalize_clause_label(clean_heading)
 
@@ -449,6 +453,137 @@ def _regex_extract_date_duration(text: str) -> dict:
                     continue
 
     return result
+
+
+def extract_document_metadata_combined(text: str) -> tuple[dict, str | None, int | None, str | None]:
+    """Combined Pass 0A/0B/0C/0D in a single LLM call + deterministic regex fallbacks.
+
+    Returns ``(doc_ctx, tanggal_pembuatan, durasi_bulan, explicit_end_date)``.
+    Replaces 3-4 separate Pass 0 LLM round-trips with one compact prompt over the
+    preamble, JANGKA WAKTU section (if present), and signature block.
+    """
+    preamble = text[:4500]
+    sig_block = text[-1500:] if len(text) > 4500 else ""
+
+    jw_pattern = re.compile(
+        r'(?:pasal\s*\d+\s*[\n\r]+)?'
+        r'jangka\s+waktu[\w\s]*?[\n\r]'
+        r'(.{100,1500}?)'
+        r'(?=pasal\s*\d+|\Z)',
+        re.IGNORECASE | re.DOTALL,
+    )
+    jw_match = jw_pattern.search(text)
+    jw_section = jw_match.group(0)[:1500] if jw_match else ""
+
+    parts = [f"BAGIAN AWAL DOKUMEN:\n{preamble}"]
+    if jw_section:
+        parts.append(f"BAGIAN JANGKA WAKTU:\n{jw_section}")
+    if sig_block:
+        parts.append(f"BAGIAN AKHIR / TANDA TANGAN:\n{sig_block}")
+    combined_snippet = "\n\n---\n\n".join(parts)
+
+    prompt = (
+        "Baca cuplikan dokumen hukum Indonesia berikut dan ekstrak metadata kontrak. "
+        "Konversi semua tanggal ke format YYYY-MM-DD (angka boleh berupa kata, mis. "
+        "'delapan belas februari dua ribu dua puluh satu' = '2021-02-18') dan konversi "
+        "durasi ke BULAN integer (1 tahun = 12, 2 tahun = 24, dst.).\n"
+        "Kembalikan HANYA JSON tanpa teks tambahan:\n"
+        '{\n'
+        '  "jenis_dokumen": "PKS / NDA / Perjanjian Kerja / Kontrak Layanan / dll",\n'
+        '  "archetype": "PKS" | "NDA" | "DSA" | "MSA" | "EMPLOYMENT" | "PROCUREMENT" | "LEASE" | "GENERAL",\n'
+        '  "pihak_pertama": "nama lengkap perusahaan/entitas pihak pertama",\n'
+        '  "pihak_kedua": "nama lengkap perusahaan/entitas pihak kedua",\n'
+        '  "sektor_bisnis": "teknologi / keuangan / ketenagakerjaan / perbankan / dll",\n'
+        '  "pokok_perjanjian": "deskripsi singkat isi perjanjian dalam 1 kalimat",\n'
+        '  "tanggal_pembuatan": "YYYY-MM-DD atau null",\n'
+        '  "durasi_bulan": 12,\n'
+        '  "tanggal_berakhir": "YYYY-MM-DD atau null (jika tanggal berakhir disebut eksplisit)"\n'
+        '}\n\n'
+        f"{combined_snippet}"
+    )
+
+    doc_ctx = {
+        "jenis_dokumen": "Kontrak",
+        "archetype": "GENERAL",
+        "pihak_pertama": "Pihak Pertama",
+        "pihak_kedua": "Pihak Kedua",
+        "sektor_bisnis": "umum",
+        "pokok_perjanjian": "tidak teridentifikasi",
+    }
+    tanggal_pembuatan: str | None = None
+    durasi_bulan: int | None = None
+    explicit_end_date: str | None = None
+
+    try:
+        raw = call_llm(
+            [{"role": "user", "content": prompt}],
+            temperature=0.0,
+            timeout=35,
+            max_attempts=2,
+        )
+        parsed = extract_json(raw)
+        if isinstance(parsed, dict):
+            for k in doc_ctx:
+                if parsed.get(k):
+                    doc_ctx[k] = parsed[k]
+
+            raw_start = parsed.get("tanggal_pembuatan")
+            if raw_start and isinstance(raw_start, str):
+                try:
+                    datetime.strptime(raw_start.strip(), "%Y-%m-%d")
+                    tanggal_pembuatan = raw_start.strip()
+                except ValueError:
+                    pass
+
+            raw_dur = parsed.get("durasi_bulan")
+            if raw_dur is not None and isinstance(raw_dur, (int, float)) and 1 <= int(raw_dur) <= 600:
+                durasi_bulan = int(raw_dur)
+
+            raw_end = parsed.get("tanggal_berakhir")
+            if raw_end and isinstance(raw_end, str):
+                try:
+                    datetime.strptime(raw_end.strip(), "%Y-%m-%d")
+                    explicit_end_date = raw_end.strip()
+                except ValueError:
+                    pass
+            print(f"[DocContext] Combined metadata: {doc_ctx} | start={tanggal_pembuatan} dur={durasi_bulan} end={explicit_end_date}")
+    except Exception as e:
+        print(f"[DocContext] Combined metadata LLM failed: {e}")
+
+    # Deterministic regex fallbacks (zero latency) for any missing date/duration
+    if not tanggal_pembuatan or not durasi_bulan:
+        regex_src = (jw_section + "\n" if jw_section else "") + preamble + "\n" + sig_block
+        regex_res = _regex_extract_date_duration(regex_src[:30000])
+        if not tanggal_pembuatan and regex_res.get("tanggal_pembuatan"):
+            tanggal_pembuatan = regex_res["tanggal_pembuatan"]
+        if not durasi_bulan and regex_res.get("durasi_perjanjian_bulan"):
+            durasi_bulan = regex_res["durasi_perjanjian_bulan"]
+
+    if not explicit_end_date:
+        lowered = (jw_section or text[:20000]).lower()
+        end_date_patterns = [
+            r"(?:sampai\s+dengan|berakhir\s+pada)(?:\s+tanggal)?\s+(\d{1,2})\s+(januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember)\s+(\d{4})",
+            r"(?:sampai\s+dengan|berakhir\s+pada)(?:\s+tanggal)?\s+(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{4})",
+        ]
+        BULAN_MAP = {
+            "januari": 1, "februari": 2, "maret": 3, "april": 4,
+            "mei": 5, "juni": 6, "juli": 7, "agustus": 8,
+            "september": 9, "oktober": 10, "november": 11, "desember": 12,
+        }
+        for pat in end_date_patterns:
+            m = re.search(pat, lowered)
+            if m:
+                try:
+                    day = int(m.group(1))
+                    month = BULAN_MAP.get(m.group(2), None) or int(m.group(2))
+                    year = int(m.group(3))
+                    explicit_end_date = f"{year:04d}-{month:02d}-{day:02d}"
+                    datetime.strptime(explicit_end_date, "%Y-%m-%d")
+                    break
+                except Exception:
+                    explicit_end_date = None
+
+    return doc_ctx, tanggal_pembuatan, durasi_bulan, explicit_end_date
 
 
 def understand_document(text: str) -> dict:
@@ -929,13 +1064,15 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
     vlm_pages = 0
     digital_pages = 0
 
-    # Fast-pass LLM check on the first few pages to detect global font corruption
+    # Fast-pass check on the first few pages to detect global font corruption
     global_garbled = False
     if not force_vlm:
         for p in range(min(3, len(doc))):
             pt = doc.load_page(p).get_text("text").strip()
             if len(pt) > digital_threshold:
-                if is_text_garbled(pt) or not is_text_readable_llm(pt):
+                if is_text_garbled(pt):
+                    global_garbled = True
+                elif len(pt) < 200 and not is_text_readable_llm(pt):
                     global_garbled = True
                 break
         if global_garbled:
@@ -989,7 +1126,8 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
             return page_num, digital_text, False
 
     has_vlm = any(t[4] for t in page_tasks)
-    max_workers = min(2, len(page_tasks)) if has_vlm else 1
+    vlm_cap = max(1, int(os.environ.get("VLM_MAX_WORKERS", "4")))
+    max_workers = min(vlm_cap, len(page_tasks)) if has_vlm else 1
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         results = list(pool.map(_process_page_task, page_tasks))
 

@@ -1,10 +1,11 @@
+import json
 import os
 import re
 import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Dict, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
@@ -55,6 +56,20 @@ def init_db():
             "ADD COLUMN IF NOT EXISTS display_name TEXT, "
             "ADD COLUMN IF NOT EXISTS avatar_color_index INT NOT NULL DEFAULT 0, "
             "ADD COLUMN IF NOT EXISTS preferred_governing_lang VARCHAR(8) NOT NULL DEFAULT 'id'"
+        )
+    except Exception:
+        pass
+    try:
+        pg_service.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS onboarding_state JSONB")
+        pg_service.execute(
+            "UPDATE users SET onboarding_state = '{\"disabled\": true}'::jsonb "
+            "WHERE onboarding_state IS NULL"
+        )
+        pg_service.execute(
+            "ALTER TABLE users ALTER COLUMN onboarding_state SET DEFAULT '{}'::jsonb"
+        )
+        pg_service.execute(
+            "ALTER TABLE users ALTER COLUMN onboarding_state SET NOT NULL"
         )
     except Exception:
         pass
@@ -599,6 +614,67 @@ class ProfileUpdate(BaseModel):
     email: Optional[str] = None
     avatar_color_index: Optional[int] = None
     preferred_governing_lang: Optional[str] = None
+
+
+_TOUR_KEY_RE = re.compile(r"^[a-z0-9-]{1,40}\Z")
+
+
+class TourRecord(BaseModel):
+    status: Literal["completed", "skipped"]
+    version: int = Field(ge=1, le=1000)
+    at: Optional[str] = Field(default=None, max_length=40)
+
+
+class OnboardingState(BaseModel):
+    disabled: bool = False
+    tours: Dict[str, TourRecord] = Field(default_factory=dict)
+
+    @field_validator("tours")
+    @classmethod
+    def validate_tours(cls, v: Dict[str, TourRecord]) -> Dict[str, TourRecord]:
+        if len(v) > 50:
+            raise ValueError("At most 50 tours are allowed")
+        for key in v:
+            if not _TOUR_KEY_RE.match(key):
+                raise ValueError(f"Invalid tour key: {key!r}")
+        return v
+
+
+@router.get("/onboarding")
+def get_onboarding_state(current_user: dict = Depends(get_current_user)):
+    uid = current_user["id"]
+    row = pg_service.query_one(
+        "SELECT onboarding_state FROM users WHERE id = %s",
+        (uid,),
+    )
+    raw = row.get("onboarding_state") if row else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    tours = raw.get("tours")
+    return {
+        "onboarding_state": {
+            "disabled": bool(raw.get("disabled", False)),
+            "tours": tours if isinstance(tours, dict) else {},
+        }
+    }
+
+
+@router.put("/onboarding")
+def update_onboarding_state(
+    data: OnboardingState,
+    current_user: dict = Depends(get_current_user),
+):
+    payload = data.model_dump()
+    pg_service.execute(
+        "UPDATE users SET onboarding_state = %s::jsonb WHERE id = %s",
+        (json.dumps(payload), current_user["id"]),
+    )
+    return {"onboarding_state": payload}
 
 
 @router.get("/account-summary")

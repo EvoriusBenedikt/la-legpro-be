@@ -143,3 +143,140 @@ def test_verify_clauses_batch_falls_back_for_missing_items():
     assert [r["pasal"] for r in results] == ["Pasal 1", "Pasal 2"]
     assert [r["status"] for r in results] == ["SESUAI", "BERESIKO"]
     assert results[1]["penjelasan"] == "Fallback single."
+
+
+def test_verify_clauses_batch_matches_by_pasal_label_when_id_omitted():
+    ctxs = [_make_ctx(1), _make_ctx(2)]
+    payload = {
+        "results": [
+            {
+                "pasal": "Pasal 2",
+                "status": "FATAL",
+                "pasal_regulasi_terkait": "Pasal 2 UU 2",
+                "penjelasan": "Matched by pasal label.",
+                "rekomendasi": "Revisi.",
+                "ai_analysis": "Tinggi.",
+                "posisi_perusahaan": "MERUGIKAN",
+                "catatan_posisi": "Merugikan.",
+            },
+            {
+                "pasal": "Pasal 1",
+                "status": "SESUAI",
+                "pasal_regulasi_terkait": "Pasal 1 UU 1",
+                "penjelasan": "Patuh.",
+                "rekomendasi": "",
+                "ai_analysis": "",
+                "posisi_perusahaan": "NETRAL",
+                "catatan_posisi": "Netral.",
+            },
+        ]
+    }
+
+    with patch.object(compliance, "call_llm", return_value=json.dumps(payload)) as mock_llm:
+        results = compliance.verify_clauses_batch(
+            ctxs, "PKS", "PT A", "PT B", "Keuangan", "Kerja Sama"
+        )
+
+    assert mock_llm.call_count == 1
+    assert [r["status"] for r in results] == ["SESUAI", "FATAL"]
+
+
+def test_batch_retrieve_clause_contexts_runs_single_rerank_and_single_amendment_lookup():
+    clauses = [
+        {"pasal": "Pasal 1", "deskripsi": "Ketentuan pembayaran layanan bulanan oleh pihak kedua."},
+        {"pasal": "Pasal 2", "deskripsi": "Ketentuan kerahasiaan data pribadi pelanggan."},
+    ]
+    fake_fetched = [
+        {
+            "pasal_label": "Pasal 1",
+            "desc": clauses[0]["deskripsi"],
+            "auto_keep": [
+                {
+                    "row": {"dist": 0.20, "id": "c1", "regulation_id": 10, "jenis": "POJK", "nomor": "1/2024", "sektor": "Keuangan"},
+                    "text": "Aturan pembayaran",
+                    "reg_name": "POJK Nomor 1/2024",
+                }
+            ],
+            "need_check": [
+                {
+                    "row": {"dist": 0.35, "id": "c2", "regulation_id": 20, "jenis": "UU", "nomor": "2/2024", "sektor": "Umum"},
+                    "text": "Aturan borderline 1",
+                    "reg_name": "UU Nomor 2/2024",
+                }
+            ],
+        },
+        {
+            "pasal_label": "Pasal 2",
+            "desc": clauses[1]["deskripsi"],
+            "auto_keep": [],
+            "need_check": [
+                {
+                    "row": {"dist": 0.38, "id": "c3", "regulation_id": 20, "jenis": "UU", "nomor": "27/2022", "sektor": "Umum"},
+                    "text": "Aturan borderline 2",
+                    "reg_name": "UU Nomor 27/2022",
+                }
+            ],
+        },
+    ]
+    fake_reranker = _FakeReranker([1.5, -5.0])
+
+    class _DummyConn:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    with patch.object(compliance, "_fetch_clause_candidates", side_effect=fake_fetched), \
+         patch("services.rag_service.get_reranker", return_value=fake_reranker), \
+         patch.object(compliance.pg_service, "get_conn", return_value=_DummyConn()), \
+         patch("services.freshness.live_verifier.get_amendment_chain", return_value={10: [], 20: []}) as mock_amend:
+        out = compliance._batch_retrieve_clause_contexts(
+            clauses, [[0.1], [0.2]], "PKS", "Keuangan", 0.45, "u1", set(), None
+        )
+
+    assert len(fake_reranker.calls) == 1
+    assert len(fake_reranker.calls[0]) == 2
+    assert mock_amend.call_count == 1
+    assert set(mock_amend.call_args[0][1]) == {10, 20}
+    assert len(out[0][1]["relevant_refs"]) == 2
+    assert len(out[1][1]["relevant_refs"]) == 0
+
+
+def test_extract_pasal_items_handles_bilingual_seg_prefixes():
+    from services.rag_service import extract_pasal_items
+
+    text = (
+        "[seg_001] PASAL 1 RUANG LINGKUP\n"
+        "[seg_002] Para pihak sepakat bekerja sama sebagaimana dimaksud dalam Pasal 2 perjanjian ini.\n\n"
+        "[seg_003] PASAL 2 PEMBAYARAN\n"
+        "[seg_004] Pembayaran dilakukan dalam 30 hari kalender setelah invoice diterima.\n"
+    )
+    items = extract_pasal_items(text)
+    assert len(items) == 2
+    assert [i["pasal"] for i in items] == ["Pasal 1", "Pasal 2"]
+
+
+def test_extract_document_metadata_combined_single_llm_call():
+    from services import rag_service
+
+    payload = {
+        "jenis_dokumen": "Perjanjian Kerja Sama",
+        "archetype": "PKS",
+        "pihak_pertama": "PT Lintasarta",
+        "pihak_kedua": "PT Mitra",
+        "sektor_bisnis": "teknologi",
+        "pokok_perjanjian": "Penyediaan layanan jaringan.",
+        "tanggal_pembuatan": "2026-01-15",
+        "durasi_bulan": 24,
+        "tanggal_berakhir": None,
+    }
+    with patch.object(rag_service, "call_llm", return_value=json.dumps(payload)) as mock_llm:
+        doc_ctx, start_date, dur, end_date = rag_service.extract_document_metadata_combined(
+            "PERJANJIAN KERJA SAMA antara PT Lintasarta dan PT Mitra."
+        )
+
+    assert mock_llm.call_count == 1
+    assert doc_ctx["pihak_pertama"] == "PT Lintasarta"
+    assert start_date == "2026-01-15"
+    assert dur == 24
+    assert end_date is None

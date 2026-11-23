@@ -134,6 +134,56 @@ class ComplianceReportUpdate(BaseModel):
     expiration_date: Optional[str] = None
     review_status: Optional[str] = None
 
+def _ingest_report_clauses(report_id: str, filename: str, results: dict, user_id: str) -> None:
+    """Embed and upsert analyzed contract clauses into the unified PG `chunks` table."""
+    try:
+        docs = []
+        metadatas = []
+        ids = []
+
+        summary_data = results.get("summary", {}) or {}
+        clauses = results.get("results", []) or []
+
+        for i, clause in enumerate(clauses):
+            pasal = clause.get('pasal', 'Pasal')
+            isi = clause.get('isi_pasal', '')
+            if not isi:
+                continue
+
+            clause_text = f"[{pasal}] {isi}"
+            docs.append(clause_text)
+            metadatas.append({
+                "doc_id": report_id,
+                "domain": "analyzed_document",
+                "judul": filename,
+                "nomor": pasal,
+                "jenis": summary_data.get("jenis_dokumen", "Kontrak"),
+                "sektor": summary_data.get("sektor_bisnis", "umum"),
+                "status": "user_uploaded",
+                "filename": filename,
+                "visibility": "private",
+                "user_id": user_id
+            })
+            ids.append(f"{report_id}_c{i}")
+
+        if docs:
+            embeddings = embed_documents(docs)
+            with pg_service.get_conn() as conn:
+                for chunk_id, text, meta, emb in zip(ids, docs, metadatas, embeddings):
+                    conn.execute(
+                        "INSERT INTO chunks (id, doc_id, text, domain, jenis, judul, nomor, "
+                        "sektor, status, filename, visibility, user_id, embedding, sparse_legacy) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, FALSE) "
+                        "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
+                        "embedding = EXCLUDED.embedding",
+                        (chunk_id, meta["doc_id"], text, meta["domain"], meta["jenis"],
+                         meta["judul"], meta["nomor"], meta["sektor"], meta["status"],
+                         meta["filename"], meta["visibility"], meta["user_id"], emb))
+            print(f"[History] Ingested {len(docs)} clauses into PG chunks for report {report_id}")
+    except Exception as e:
+        print(f"[History] Failed to ingest into chunk store: {e}")
+
+
 @router.post("/compliance-history")
 def save_compliance_report(req: ComplianceReportSave, current_user: dict = Depends(get_current_user)):
     report_id = str(uuid.uuid4())
@@ -171,55 +221,7 @@ def save_compliance_report(req: ComplianceReportSave, current_user: dict = Depen
         (report_id, current_user["id"], req.filename, req.company_name,
          req.expiration_date or None, results_json, notebook_id))
 
-    # Automatically ingest into Knowledge Base
-    # (Migration M3: was Chroma collection.add on 'ojk_regulations'; now the
-    # unified PG chunks table. sparse_legacy stays FALSE -- these clauses
-    # were never part of the legacy FTS/BM25 index.)
-    try:
-        docs = []
-        metadatas = []
-        ids = []
-
-        summary_data = req.results.get("summary", {})
-        clauses = req.results.get("results", [])
-
-        for i, clause in enumerate(clauses):
-            pasal = clause.get('pasal', 'Pasal')
-            isi = clause.get('isi_pasal', '')
-            if not isi: continue
-
-            clause_text = f"[{pasal}] {isi}"
-            docs.append(clause_text)
-            metadatas.append({
-                "doc_id": report_id,
-                "domain": "analyzed_document",
-                "judul": req.filename,
-                "nomor": pasal,
-                "jenis": summary_data.get("jenis_dokumen", "Kontrak"),
-                "sektor": summary_data.get("sektor_bisnis", "umum"),
-                "status": "user_uploaded",
-                "filename": req.filename,
-                "visibility": "private",
-                "user_id": current_user["id"]
-            })
-            ids.append(f"{report_id}_c{i}")
-
-        if docs:
-            embeddings = embed_documents(docs)
-            with pg_service.get_conn() as conn:
-                for chunk_id, text, meta, emb in zip(ids, docs, metadatas, embeddings):
-                    conn.execute(
-                        "INSERT INTO chunks (id, doc_id, text, domain, jenis, judul, nomor, "
-                        "sektor, status, filename, visibility, user_id, embedding, sparse_legacy) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, FALSE) "
-                        "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
-                        "embedding = EXCLUDED.embedding",
-                        (chunk_id, meta["doc_id"], text, meta["domain"], meta["jenis"],
-                         meta["judul"], meta["nomor"], meta["sektor"], meta["status"],
-                         meta["filename"], meta["visibility"], meta["user_id"], emb))
-            print(f"[History] Ingested {len(docs)} clauses into PG chunks for report {report_id}")
-    except Exception as e:
-        print(f"[History] Failed to ingest into chunk store: {e}")
+    _ingest_report_clauses(report_id, req.filename, req.results, current_user["id"])
 
     return {"report_id": report_id, "notebook_id": notebook_id}
 
@@ -461,6 +463,7 @@ def get_notebook_documents(report_id: str, current_user: dict = Depends(get_curr
     docs = pg_service.query(
         "SELECT id, filename, company_name, "
         "COALESCE(review_status, 'draft') AS review_status, "
+        "CASE WHEN results_json IS NULL OR results_json IN ('', '{}') THEN 'analyzing' ELSE 'completed' END AS analysis_status, "
         "to_char(expiration_date, 'YYYY-MM-DD') AS expiration_date, "
         "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at "
         "FROM compliance_history "
@@ -800,6 +803,39 @@ def update_compliance_report(report_id: str, req: ComplianceReportUpdate, curren
         "WHERE id = %s AND user_id = %s",
         (new_filename, comp_name, exp_date, report_id, current_user["id"]))
     return {"status": "ok", "filename": new_filename, "review_status": req.review_status}
+
+
+class ComplianceAnalysisUpdate(BaseModel):
+    company_name: Optional[str] = None
+    expiration_date: Optional[str] = None
+    results: dict
+
+
+@router.put("/compliance-history/{report_id}/analysis")
+def update_compliance_analysis(
+    report_id: str,
+    req: ComplianceAnalysisUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    """Attach completed analysis results to an already-uploaded compliance_history row."""
+    row = pg_service.query_one(
+        "SELECT id, filename, company_name, expiration_date FROM compliance_history WHERE id = %s AND user_id = %s",
+        (report_id, current_user["id"]),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    comp_name = req.company_name if req.company_name is not None else row["company_name"]
+    exp_date = (req.expiration_date or None) if req.expiration_date is not None else row["expiration_date"]
+    results_json = json.dumps(req.results)
+
+    pg_service.execute(
+        "UPDATE compliance_history SET company_name = %s, expiration_date = %s, results_json = %s, updated_at = now() "
+        "WHERE id = %s AND user_id = %s",
+        (comp_name, exp_date, results_json, report_id, current_user["id"]),
+    )
+    _ingest_report_clauses(report_id, row["filename"], req.results, current_user["id"])
+    return {"status": "ok", "report_id": report_id}
 
 @router.delete("/compliance-history/{report_id}")
 def delete_compliance_report(report_id: str, cascade: Optional[bool] = None, current_user: dict = Depends(get_current_user)):

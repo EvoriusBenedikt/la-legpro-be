@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks
-import os, json, re, uuid, shutil, base64
+import os, json, re, uuid, shutil, base64, threading, time
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 import concurrent.futures
-from typing import Optional, Any
+from typing import Optional, Any, Callable
 from pydantic import BaseModel, field_validator
 import auth
 from fastapi.concurrency import run_in_threadpool
@@ -426,6 +426,255 @@ def _rerank_candidate_regulations(
         return sorted(candidates, key=lambda c: float(c["row"]["dist"]))[:3]
 
 
+def _fetch_clause_candidates(
+    c: dict,
+    doc_type: str,
+    sektor: str,
+    COSINE_THRESHOLD: float,
+    uid: str,
+    excluded: set,
+    report_id: Optional[str],
+    contract_categories=None,
+    precomputed_vec=None,
+) -> Optional[dict]:
+    """Fetch PG vector candidates for one clause and split into auto_keep vs need_check."""
+    pasal_label = c.get("pasal", "Pasal")
+    desc = c.get("deskripsi", "")
+    if not desc or len(desc) < 10:
+        return None
+
+    doc_cat = "NDA" if "NDA" in str(doc_type).upper() or "NON-DISCLOSURE" in str(doc_type).upper() else "PKS"
+
+    if precomputed_vec is not None:
+        query_vec = precomputed_vec
+    else:
+        search_query = f"[{doc_type}] [{sektor}] {desc[:400]}"
+        from services.embed_service import embed_query
+        query_vec = embed_query(search_query)
+    cat_filter = list(contract_categories) if contract_categories else None
+    with pg_service.get_conn() as conn:
+        conn.execute("SET LOCAL hnsw.ef_search = 100")
+        conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        if cat_filter:
+            pub_cur = conn.execute(
+                "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
+                "c.embedding <=> %s::vector AS dist, "
+                "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
+                "FROM chunks c "
+                "LEFT JOIN regulations r ON r.id::text = c.doc_id "
+                "WHERE c.embedding IS NOT NULL "
+                "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
+                "AND c.doc_category = ANY(%s) AND c.category_code = ANY(%s) "
+                "ORDER BY c.embedding <=> %s::vector LIMIT 8",
+                (query_vec, [doc_cat, "UMUM", "regulations"], cat_filter, query_vec))
+        else:
+            pub_cur = conn.execute(
+                "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
+                "c.embedding <=> %s::vector AS dist, "
+                "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
+                "FROM chunks c "
+                "LEFT JOIN regulations r ON r.id::text = c.doc_id "
+                "WHERE c.embedding IS NOT NULL "
+                "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
+                "AND c.doc_category = ANY(%s) "
+                "ORDER BY c.embedding <=> %s::vector LIMIT 8",
+                (query_vec, [doc_cat, "UMUM", "regulations"], query_vec))
+        pub_rows = pub_cur.fetchall()
+
+        int_cur = conn.execute(
+            "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
+            "c.embedding <=> %s::vector AS dist, "
+            "NULL::integer AS regulation_id, 'berlaku' AS legal_status, "
+            "NULL::text AS status_note, NULL::timestamptz AS last_verified_at, NULL::text AS detail_url "
+            "FROM chunks c "
+            "WHERE c.embedding IS NOT NULL "
+            "AND c.visibility = 'private' AND c.user_id = %s::text "
+            "AND c.doc_id IS NULL AND c.id LIKE 'internal\\_%%' "
+            "AND (c.report_id IS NULL OR c.report_id = %s) "
+            "ORDER BY c.embedding <=> %s::vector LIMIT 5",
+            (query_vec, uid, report_id, query_vec))
+        int_rows = int_cur.fetchall()
+
+        seen_ids = set()
+        sr_rows = []
+        for r in int_rows + pub_rows:
+            if r["id"] not in seen_ids:
+                seen_ids.add(r["id"])
+                sr_rows.append(r)
+
+    from services.rag_service import chunk_source_ref
+    sr_rows = [r for r in sr_rows
+               if chunk_source_ref(r["doc_id"], r["id"]) not in excluded]
+
+    within_thresh = []
+    for row in sr_rows:
+        if float(row["dist"]) < COSINE_THRESHOLD:
+            within_thresh.append({
+                "row": row,
+                "text": row["text"],
+                "reg_name": f"{row['jenis'] or 'Aturan'} Nomor {row['nomor'] or 'N/A'}",
+            })
+
+    auto_keep = [cand for cand in within_thresh if float(cand["row"]["dist"]) < 0.28]
+    need_check = [cand for cand in within_thresh if float(cand["row"]["dist"]) >= 0.28]
+    return {
+        "pasal_label": pasal_label,
+        "desc": desc,
+        "auto_keep": auto_keep,
+        "need_check": need_check,
+    }
+
+
+def _finalize_clause_context(
+    pasal_label: str,
+    desc: str,
+    kept_candidates: list[dict],
+    amendment_map: dict,
+) -> dict:
+    supporting_regulations = []
+    relevant_refs = []
+    for cand in kept_candidates:
+        row = cand["row"]
+        reg_id = row.get("regulation_id")
+        legal_status = row.get("legal_status") or "berlaku"
+        amended_by = amendment_map.get(reg_id, []) if reg_id is not None else []
+        lv_at = row.get("last_verified_at")
+        supporting_regulations.append({
+            "regulation_id": reg_id,
+            "jenis": row['jenis'] or 'Aturan',
+            "nomor": row['nomor'] or 'N/A',
+            "sektor": row['sektor'] or 'Umum',
+            "teks": cand["text"],
+            "legal_status": legal_status,
+            "status_note": row.get("status_note"),
+            "last_verified_at": lv_at.isoformat() if hasattr(lv_at, "isoformat") else lv_at,
+            "detail_url": row.get("detail_url"),
+            "amended_by": amended_by,
+        })
+        amend_note = ""
+        if amended_by:
+            labels = ", ".join(a.get("canonical_key") or "" for a in amended_by if a.get("canonical_key"))
+            amend_note = f"\n[Catatan Perubahan: {legal_status.upper()} oleh {labels}]"
+        relevant_refs.append(f"--- {cand['reg_name']} ({legal_status}) ---{amend_note}\n{cand['text'][:700]}")
+
+    return {
+        "pasal_label": pasal_label,
+        "desc": desc,
+        "supporting_regulations": supporting_regulations,
+        "relevant_refs": relevant_refs,
+    }
+
+
+def _batch_retrieve_clause_contexts(
+    clauses_to_check: list[dict],
+    clause_vecs: list,
+    doc_type: str,
+    sektor: str,
+    COSINE_THRESHOLD: float,
+    uid: str,
+    excluded: set,
+    report_id: Optional[str],
+    contract_categories=None,
+    min_score: Optional[float] = None,
+    max_keep: int = 5,
+) -> list[tuple[int, Optional[dict]]]:
+    """Retrieve contexts for all clauses with:
+    1. Parallel PG vector queries (max_workers=8)
+    2. One batched CrossEncoder.predict() forward pass across all borderline pairs
+    3. One deduplicated PG amendment-chain lookup across all matched regulation IDs
+    """
+    if not clauses_to_check:
+        return []
+
+    if min_score is None:
+        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "-2.0"))
+
+    def _fetch_worker(args):
+        idx, (c, vec) = args
+        cand_info = _fetch_clause_candidates(
+            c, doc_type, sektor, COSINE_THRESHOLD, uid, excluded, report_id,
+            contract_categories=contract_categories,
+            precomputed_vec=vec,
+        )
+        return idx, cand_info
+
+    fetched: list[tuple[int, Optional[dict]]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        for item in executor.map(_fetch_worker, enumerate(zip(clauses_to_check, clause_vecs))):
+            fetched.append(item)
+
+    # ── Batched CrossEncoder rerank across all clauses in ONE forward pass ───
+    all_pairs: list[list[str]] = []
+    pair_slices: dict[int, tuple[int, int]] = {}
+    for idx, info in fetched:
+        if not info or not info["need_check"]:
+            continue
+        start = len(all_pairs)
+        desc_prefix = info["desc"][:500]
+        for cand in info["need_check"]:
+            all_pairs.append([desc_prefix, cand["text"][:500]])
+        pair_slices[idx] = (start, len(all_pairs))
+
+    all_scores: Optional[list[float]] = None
+    if all_pairs:
+        try:
+            from services.rag_service import get_reranker
+            reranker = get_reranker()
+            all_scores = list(reranker.predict(all_pairs))
+        except Exception as e:
+            print(f"  [Reranker] Batched predict failed, falling back to cosine order: {e}")
+            all_scores = None
+
+    kept_by_idx: dict[int, list[dict]] = {}
+    all_reg_ids: set[int] = set()
+    for idx, info in fetched:
+        if info is None:
+            continue
+        need_check = info["need_check"]
+        if not need_check:
+            kept_checked = []
+        elif all_scores is not None and idx in pair_slices:
+            s0, s1 = pair_slices[idx]
+            scores_slice = all_scores[s0:s1]
+            scored = sorted(
+                zip(need_check, scores_slice),
+                key=lambda item: float(item[1]),
+                reverse=True,
+            )
+            kept_checked = [c for c, score in scored if float(score) >= min_score][:max_keep]
+        else:
+            kept_checked = sorted(need_check, key=lambda c: float(c["row"]["dist"]))[:3]
+
+        kept = info["auto_keep"] + kept_checked
+        kept_by_idx[idx] = kept
+        for cand in kept:
+            reg_id = cand["row"].get("regulation_id")
+            if reg_id is not None:
+                all_reg_ids.add(reg_id)
+
+    # ── Single deduplicated amendment-chain lookup ───────────────────────────
+    amendment_map: dict = {}
+    if all_reg_ids:
+        from services.freshness.live_verifier import get_amendment_chain
+        with pg_service.get_conn() as conn:
+            amendment_map = get_amendment_chain(conn, list(all_reg_ids))
+
+    out: list[tuple[int, Optional[dict]]] = []
+    for idx, info in fetched:
+        if info is None:
+            out.append((idx, None))
+            continue
+        out.append((
+            idx,
+            _finalize_clause_context(
+                info["pasal_label"], info["desc"], kept_by_idx[idx], amendment_map
+            ),
+        ))
+    return out
+
+
 def _retrieve_clause_context(
     c: dict,
     doc_type: str,
@@ -776,11 +1025,16 @@ def verify_clauses_batch(
     )
 
     by_id: dict[int, dict] = {}
+    label_to_ids: dict[str, list[int]] = {}
+    for idx, ctx in enumerate(batch_contexts):
+        label_to_ids.setdefault(favorability.label_key(ctx.get("pasal_label")), []).append(idx)
+
     try:
         raw_v = call_llm(
             [{"role": "user", "content": prompt_batch}],
             temperature=0.1,
             timeout=120,
+            max_attempts=2,
         )
         parsed = extract_json(raw_v)
         items = parsed.get("results") if isinstance(parsed, dict) else parsed
@@ -788,11 +1042,24 @@ def verify_clauses_batch(
             for pos, item in enumerate(items):
                 if not isinstance(item, dict):
                     continue
-                try:
-                    item_id = int(item.get("id", pos))
-                except (TypeError, ValueError):
+                item_id: Optional[int] = None
+                if "id" in item and item.get("id") is not None:
+                    try:
+                        cand_id = int(item.get("id"))
+                        if 0 <= cand_id < len(batch_contexts) and cand_id not in by_id:
+                            item_id = cand_id
+                    except (TypeError, ValueError):
+                        item_id = None
+                if item_id is None and item.get("pasal"):
+                    bucket = label_to_ids.get(favorability.label_key(item.get("pasal")))
+                    if bucket:
+                        for cand_id in bucket:
+                            if cand_id not in by_id:
+                                item_id = cand_id
+                                break
+                if item_id is None and pos < len(batch_contexts) and pos not in by_id:
                     item_id = pos
-                if 0 <= item_id < len(batch_contexts) and item_id not in by_id:
+                if item_id is not None:
                     by_id[item_id] = item
     except Exception as e:
         print(f"[Compliance] Batch verify fallback triggered ({len(batch_contexts)} clauses): {e}")
@@ -1117,6 +1384,679 @@ def extract_text_multi_format(file_path: str, filename: str, use_ocr: bool = Fal
 
 # require_role("pengguna") blocks insinyur ti (business feature) and is declared
 # before the limiter so a 403 never consumes rate-limit budget.
+class _ComplianceCancelled(Exception):
+    """Raised internally when a background compliance job is cancelled by the user."""
+
+
+_COMPLIANCE_JOBS_LOCK = threading.Lock()
+_COMPLIANCE_JOBS: dict[str, dict[str, Any]] = {}
+_JOB_TTL_SECONDS = 3600
+
+
+def _prune_old_compliance_jobs() -> None:
+    now = time.time()
+    stale = [
+        jid for jid, job in _COMPLIANCE_JOBS.items()
+        if job.get("finished_at") and (now - job["finished_at"]) > _JOB_TTL_SECONDS
+    ]
+    for jid in stale:
+        _COMPLIANCE_JOBS.pop(jid, None)
+
+
+def _save_compliance_upload(file: UploadFile) -> tuple[str, str]:
+    """Validate and persist an uploaded contract file to a temporary path."""
+    allowed_exts = ['.pdf', '.docx', '.xlsx', '.pptx', '.jpg', '.jpeg', '.png', '.txt']
+    ext = os.path.splitext((file.filename or "").lower())[1]
+
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail="Format file tidak didukung. Harap unggah PDF, DOCX, XLSX, PPTX, JPG, PNG, atau TXT.",
+        )
+
+    max_file_size = 50 * 1024 * 1024  # 50 MB
+    file.file.seek(0, 2)
+    file_size = file.file.tell()
+    file.file.seek(0)
+
+    if file_size > max_file_size:
+        raise HTTPException(status_code=413, detail="File too large (max 50MB)")
+
+    upload_id = str(uuid.uuid4())[:8]
+    clean_filename = os.path.basename(file.filename or "")
+    if not clean_filename or clean_filename in ('.', '..'):
+        raise HTTPException(status_code=400, detail="Nama file tidak valid.")
+    temp_path = os.path.join(PDFS_DIR, f"temp_check_{upload_id}_{clean_filename}")
+
+    with open(temp_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+    return temp_path, clean_filename
+
+
+def _run_extract_pass(
+    temp_path: str,
+    clean_filename: str,
+    use_ocr: str,
+    pihak_kita: str,
+    peran_kita: str | None,
+    progress_cb: Callable[[str, int, str, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict:
+    """Run Pass 0 (text + metadata) and Pass 1 (clause extraction)."""
+    from services.rag_service import (
+        extract_document_metadata_combined, extract_pasal_items,
+        llm_extract_pasal_items,
+    )
+
+    def _emit(stage: str, pct: int, label: str, state: str = "active") -> None:
+        if progress_cb:
+            progress_cb(stage, pct, label, state)
+
+    def _check_cancel() -> None:
+        if cancel_check and cancel_check():
+            raise _ComplianceCancelled()
+
+    _check_cancel()
+    _emit("extract", 10, "Mengekstrak teks dokumen...")
+
+    print(f"[Compliance] Starting extraction for: {clean_filename}")
+    is_ocr = use_ocr.lower() == "true"
+    bilingual_meta = None
+    if not is_ocr:
+        try:
+            from services import bilingual_extractor
+            fname_lower = clean_filename.lower()
+            if fname_lower.endswith(".pdf"):
+                bilingual_meta = bilingual_extractor.extract_bilingual_from_pdf(temp_path)
+            elif fname_lower.endswith(".docx"):
+                bilingual_meta = bilingual_extractor.extract_bilingual_from_docx(temp_path)
+        except Exception as be:
+            print(f"[Compliance] Bilingual pre-scan skipped: {be}")
+            bilingual_meta = None
+
+    if bilingual_meta and bilingual_meta.get("is_bilingual") and bilingual_meta.get("segments"):
+        from services import bilingual_extractor
+        gov_lang = bilingual_meta.get("governing_language") or "id"
+        full_text = bilingual_extractor.build_governing_text(bilingual_meta["segments"], gov_lang)
+        if len(full_text.strip()) < 100:
+            full_text = extract_text_multi_format(temp_path, clean_filename, use_ocr=is_ocr)
+    else:
+        full_text = extract_text_multi_format(temp_path, clean_filename, use_ocr=is_ocr)
+    text_snippet = full_text[:250000]
+
+    if len(text_snippet.strip()) < 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Dokumen tidak dapat dibaca atau teks kurang dari 100 karakter. Jika dokumen berupa pindaian (scan) atau gambar dalam DOCX/PDF, pastikan gambar terbaca jelas atau aktifkan opsi OCR."
+        )
+
+    _check_cancel()
+    _emit("extract", 55, "Mengekstrak metadata & tanggal...")
+
+    print("[Compliance] Pass 0: Extracting metadata, signing date, duration & expiry...")
+    doc_ctx, tanggal_pembuatan, durasi_bulan, explicit_end_date = (
+        extract_document_metadata_combined(full_text)
+    )
+
+    doc_type = doc_ctx.get("jenis_dokumen", "Kontrak")
+    pihak_1  = doc_ctx.get("pihak_pertama", "Pihak Pertama")
+    pihak_2  = doc_ctx.get("pihak_kedua", "Pihak Kedua")
+    sektor   = doc_ctx.get("sektor_bisnis", "umum")
+    pokok    = doc_ctx.get("pokok_perjanjian", "")
+
+    posisi_raw = (pihak_kita or "pertama").strip().lower()
+    pihak_kita_key = "kedua" if posisi_raw == "kedua" else "pertama"
+    pihak_kita_nama = pihak_2 if pihak_kita_key == "kedua" else pihak_1
+    peran_kita_clean = favorability.normalize_peran(peran_kita)
+    print(f"[Compliance] Scoring position for: {pihak_kita_nama} ({peran_kita_clean or 'peran tidak ditentukan'})")
+
+    tanggal_berakhir = None
+    if tanggal_pembuatan and durasi_bulan:
+        try:
+            start_date = datetime.strptime(tanggal_pembuatan, "%Y-%m-%d")
+            end_date = start_date + relativedelta(months=int(durasi_bulan))
+            tanggal_berakhir = end_date.strftime("%Y-%m-%d")
+            print(f"[Compliance] Expiry computed: {tanggal_pembuatan} + {durasi_bulan}mo = {tanggal_berakhir}")
+        except Exception as e:
+            print(f"[Compliance] Failed to compute expiry: {e}")
+
+    if not tanggal_berakhir and explicit_end_date:
+        tanggal_berakhir = explicit_end_date
+        print(f"[Compliance] Using explicit end date: {tanggal_berakhir}")
+
+    _check_cancel()
+    _emit("extract", 80, "Mengekstrak daftar pasal...")
+
+    print("[Compliance] Pass 1: Extracting clauses & sections...")
+    pasal_items = extract_pasal_items(text_snippet, max_items=80, max_chars_per_pasal=4000)
+
+    if len(pasal_items) < 2:
+        print("[Compliance] Regex found <2 clauses, falling back to LLM extractor...")
+        pasal_items = llm_extract_pasal_items(full_text, max_items=80)
+
+    if not pasal_items:
+        pasal_items = [{"pasal": "Dokumen Keseluruhan", "deskripsi": text_snippet[:1200]}]
+
+    _emit("extract", 100, "Ekstraksi selesai", "done")
+    return {
+        "clean_filename": clean_filename,
+        "text_snippet": text_snippet,
+        "bilingual_meta": bilingual_meta,
+        "doc_ctx": doc_ctx,
+        "doc_type": doc_type,
+        "pihak_1": pihak_1,
+        "pihak_2": pihak_2,
+        "sektor": sektor,
+        "pokok": pokok,
+        "pihak_kita_nama": pihak_kita_nama,
+        "peran_kita_clean": peran_kita_clean,
+        "tanggal_berakhir": tanggal_berakhir,
+        "pasal_items": pasal_items,
+    }
+
+
+def _run_analyze_pass(
+    extracted: dict,
+    report_id: str | None,
+    current_user: dict,
+    progress_cb: Callable[[str, int, str, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict:
+    """Run Pass 2 (RAG + verification), Pass 3 (favorability), Pass 3B (gaps), and Pass 4 (summary)."""
+    from services.rag_service import get_user_exclusions
+
+    def _emit(stage: str, pct: int, label: str, state: str = "active") -> None:
+        if progress_cb:
+            progress_cb(stage, pct, label, state)
+
+    def _check_cancel() -> None:
+        if cancel_check and cancel_check():
+            raise _ComplianceCancelled()
+
+    clean_filename = extracted["clean_filename"]
+    text_snippet = extracted["text_snippet"]
+    bilingual_meta = extracted["bilingual_meta"]
+    doc_ctx = extracted["doc_ctx"]
+    doc_type = extracted["doc_type"]
+    pihak_1 = extracted["pihak_1"]
+    pihak_2 = extracted["pihak_2"]
+    sektor = extracted["sektor"]
+    pokok = extracted["pokok"]
+    pihak_kita_nama = extracted["pihak_kita_nama"]
+    peran_kita_clean = extracted["peran_kita_clean"]
+    tanggal_berakhir = extracted["tanggal_berakhir"]
+    pasal_items = extracted["pasal_items"]
+
+    _check_cancel()
+    _emit("analyze", 10, "Menyiapkan analisis regulasi...")
+    print(f"[Compliance] Found {len(pasal_items)} clauses. Running analysis...")
+
+    detected_contract_type = doc_ctx.get("archetype") or "GENERAL"
+    missing_clauses: list = []
+
+    def _run_pass3b():
+        nonlocal detected_contract_type, missing_clauses
+        try:
+            from services import gap_detector
+            is_bilingual_doc = bool(bilingual_meta and bilingual_meta.get("is_bilingual"))
+            detected_contract_type, missing_clauses = gap_detector.detect_missing_clauses(
+                pasal_items=pasal_items,
+                contract_type=detected_contract_type,
+                doc_type=doc_type,
+                pihak_kita=pihak_kita_nama,
+                peran_kita=peran_kita_clean,
+                is_bilingual=is_bilingual_doc,
+                full_text=text_snippet,
+                filename=clean_filename,
+            )
+            print(f"[Compliance] Gap detector ({detected_contract_type}): {len(missing_clauses)} gap(s) found")
+        except Exception as e:
+            print(f"[Compliance] Gap detector skipped: {e}")
+
+    gap_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    f3b = gap_pool.submit(_run_pass3b)
+
+    try:
+        COSINE_THRESHOLD = 0.45
+        uid = str(current_user["id"])
+        excluded = get_user_exclusions(current_user["id"])
+        rid = report_id if report_id else None
+
+        from services.scraper.category_classifier import classify_contract_categories
+        contract_categories = classify_contract_categories(
+            f"{doc_type}\n{sektor}\n{pokok}\n{text_snippet[:6000]}"
+        )
+        print(f"[Compliance] Category routing: {contract_categories}")
+
+        _check_cancel()
+        _emit("analyze", 25, "Mengambil referensi regulasi...")
+
+        clauses_to_check = pasal_items[:80]
+        from services.embed_service import embed_documents
+        clause_queries = [
+            f"[{doc_type}] [{sektor}] {(c.get('deskripsi') or '')[:400]}"
+            for c in clauses_to_check
+        ]
+        clause_vecs = embed_documents(clause_queries) if clause_queries else []
+
+        retrieved = _batch_retrieve_clause_contexts(
+            clauses_to_check, clause_vecs, doc_type, sektor, COSINE_THRESHOLD,
+            uid, excluded, rid, contract_categories=contract_categories,
+        )
+
+        ordered_results: dict[int, dict] = {}
+        unregulated_rows: list[dict] = []
+        regulated_items: list[tuple[int, dict]] = []
+        for idx, ctx in retrieved:
+            if ctx is None:
+                continue
+            if not ctx["relevant_refs"]:
+                unreg_row = _unregulated_clause_result(ctx)
+                ordered_results[idx] = unreg_row
+                unregulated_rows.append(unreg_row)
+            else:
+                regulated_items.append((idx, ctx))
+
+        def _run_pass3_sweep() -> None:
+            if not unregulated_rows:
+                return
+            try:
+                filled = favorability.sweep(
+                    unregulated_rows, doc_type, pihak_kita_nama, peran_kita_clean
+                )
+                print(f"[Compliance] Position sweep filled {filled} clause(s)")
+            except Exception as e:
+                print(f"[Compliance] Position sweep skipped: {e}")
+
+        sweep_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        f_sweep = sweep_pool.submit(_run_pass3_sweep)
+
+        batch_size = max(1, int(os.environ.get("COMPLIANCE_CLAUSE_BATCH_SIZE", "4")))
+        verify_workers = max(1, int(os.environ.get("COMPLIANCE_VERIFY_WORKERS", "4")))
+        batches = [
+            regulated_items[i:i + batch_size]
+            for i in range(0, len(regulated_items), batch_size)
+        ]
+
+        def _verify_batch_worker(batch: list[tuple[int, dict]]) -> list[tuple[int, dict]]:
+            _check_cancel()
+            batch_ctxs = [ctx for _, ctx in batch]
+            verified = verify_clauses_batch(
+                batch_ctxs, doc_type, pihak_1, pihak_2, sektor, pokok,
+                pihak_kita_nama, peran_kita_clean,
+            )
+            return [(idx, res) for (idx, _), res in zip(batch, verified)]
+
+        _check_cancel()
+        _emit("analyze", 40, "Memvalidasi pasal terhadap regulasi...")
+
+        try:
+            if batches:
+                total_batches = len(batches)
+                done_batches = 0
+                with concurrent.futures.ThreadPoolExecutor(max_workers=verify_workers) as executor:
+                    for batch_out in executor.map(_verify_batch_worker, batches):
+                        _check_cancel()
+                        done_batches += 1
+                        pct = 40 + int((done_batches / total_batches) * 50)
+                        _emit("analyze", pct, f"Validasi regulasi ({done_batches}/{total_batches})...")
+                        for idx, res in batch_out:
+                            ordered_results[idx] = res
+
+            f_sweep.result()
+        finally:
+            sweep_pool.shutdown(wait=True)
+
+        results = [ordered_results[i] for i in sorted(ordered_results)]
+
+        f3b.result()
+    finally:
+        gap_pool.shutdown(wait=True)
+
+    _check_cancel()
+    _emit("analyze", 95, "Menyusun ringkasan kepatuhan...")
+
+    fatal_count        = sum(1 for r in results if r["status"] == "FATAL")
+    beresiko_count     = sum(1 for r in results if r["status"] == "BERESIKO")
+    sesuai_count       = sum(1 for r in results if r["status"] == "SESUAI")
+    tidak_diatur_count = sum(1 for r in results if r["status"] == "TIDAK DIATUR")
+
+    regulated_count = len(results) - tidak_diatur_count
+    skor = round((sesuai_count / max(regulated_count, 1)) * 100) if regulated_count > 0 else 100
+
+    menguntungkan_count = sum(1 for r in results if r.get("posisi_perusahaan") == "MENGUNTUNGKAN")
+    merugikan_count     = sum(1 for r in results if r.get("posisi_perusahaan") == "MERUGIKAN")
+    netral_count        = len(results) - menguntungkan_count - merugikan_count
+    skor_posisi = round(((menguntungkan_count - merugikan_count) / max(len(results), 1)) * 100)
+
+    summary = {
+        "jenis_dokumen": doc_type,
+        "pihak_pertama": pihak_1,
+        "pihak_kedua": pihak_2,
+        "sektor_bisnis": sektor,
+        "pokok_perjanjian": pokok,
+        "tanggal_berakhir": tanggal_berakhir,
+        "total_klausul": len(results),
+        "sesuai": sesuai_count,
+        "beresiko": beresiko_count,
+        "fatal": fatal_count,
+        "tidak_diatur": tidak_diatur_count,
+        "skor_kepatuhan": skor,
+        "pihak_kita": pihak_kita_nama,
+        "peran_kita": peran_kita_clean,
+        "klausul_menguntungkan": menguntungkan_count,
+        "klausul_merugikan": merugikan_count,
+        "klausul_netral": netral_count,
+        "skor_posisi": skor_posisi,
+        "detected_contract_type": detected_contract_type,
+        "missing_clauses_count": len(missing_clauses),
+    }
+
+    print(f"[Compliance] Done. Score: {summary['skor_kepatuhan']}% | "
+          f"SESUAI={sesuai_count} BERESIKO={beresiko_count} FATAL={fatal_count} | "
+          f"posisi: +{menguntungkan_count} / -{merugikan_count} / ={netral_count}")
+
+    out_payload = {
+        "report": results,
+        "summary": summary,
+        "detected_contract_type": detected_contract_type,
+        "missing_clauses": missing_clauses,
+    }
+    if bilingual_meta and bilingual_meta.get("is_bilingual"):
+        from services import bilingual_extractor
+        out_payload["layout_mode"] = bilingual_meta.get("layout_mode", "bilingual_parallel")
+        out_payload["column_order"] = bilingual_meta.get("column_order")
+        out_payload["governing_language"] = bilingual_meta.get("governing_language", "id")
+        out_payload["segments"] = bilingual_meta.get("segments", [])
+        out_payload["translation_discrepancies"] = bilingual_extractor.find_translation_discrepancies(
+            bilingual_meta.get("segments", [])
+        )
+    _emit("analyze", 100, "Analisis selesai", "done")
+    return out_payload
+
+
+def _record_matched_regulations(out_payload: dict, background_tasks: BackgroundTasks | None = None) -> None:
+    matched_ids = {
+        sr["regulation_id"]
+        for clause in out_payload.get("report") or []
+        for sr in clause.get("supporting_regulations") or []
+        if sr.get("regulation_id") is not None
+    }
+    if not matched_ids:
+        return
+    from services.freshness.live_verifier import (
+        record_regulation_matches,
+        refresh_stale_regulations_background,
+    )
+    with pg_service.get_conn() as conn:
+        stale_ids = record_regulation_matches(conn, matched_ids)
+    if stale_ids:
+        if background_tasks is not None:
+            background_tasks.add_task(refresh_stale_regulations_background, stale_ids)
+        else:
+            threading.Thread(
+                target=refresh_stale_regulations_background,
+                args=(stale_ids,),
+                daemon=True,
+            ).start()
+
+
+def _execute_compliance_pipeline(
+    temp_path: str,
+    clean_filename: str,
+    use_ocr: str,
+    report_id: str | None,
+    pihak_kita: str,
+    peran_kita: str | None,
+    current_user: dict,
+    progress_cb: Callable[[str, int, str, str], None] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+) -> dict:
+    """Run the full extraction + analysis pipeline synchronously."""
+    extracted = _run_extract_pass(
+        temp_path, clean_filename, use_ocr, pihak_kita, peran_kita,
+        progress_cb=progress_cb, cancel_check=cancel_check,
+    )
+    return _run_analyze_pass(
+        extracted, report_id, current_user,
+        progress_cb=progress_cb, cancel_check=cancel_check,
+    )
+
+
+def _cleanup_temp_path(path: str | None) -> None:
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+
+
+@router.post("/check-compliance/start")
+async def start_check_compliance(
+    file: UploadFile = File(...),
+    use_ocr: str = Form("false"),
+    report_id: str | None = Form(None),
+    pihak_kita: str = Form("pertama"),
+    peran_kita: str | None = Form(None),
+    current_user: dict = Depends(auth.require_role("pengguna")),
+    _rl: dict = Depends(rate_limit.llm_rate_limit("check_compliance")),
+):
+    """Accept a contract upload, store it, and return a job_id immediately."""
+    temp_path, clean_filename = _save_compliance_upload(file)
+    job_id = f"cmp-{uuid.uuid4().hex[:12]}"
+
+    with _COMPLIANCE_JOBS_LOCK:
+        _prune_old_compliance_jobs()
+        _COMPLIANCE_JOBS[job_id] = {
+            "job_id": job_id,
+            "user_id": str(current_user["id"]),
+            "status": "uploaded",
+            "cancelled": False,
+            "temp_path": temp_path,
+            "clean_filename": clean_filename,
+            "use_ocr": use_ocr,
+            "report_id": report_id,
+            "pihak_kita": pihak_kita,
+            "peran_kita": peran_kita,
+            "current_user": current_user,
+            "extracted": None,
+            "stages": {
+                "extract": {"progress": 0, "label": "Menunggu ekstraksi...", "status": "idle"},
+                "analyze": {"progress": 0, "label": "Menunggu analisis...", "status": "idle"},
+            },
+            "result": None,
+            "error": None,
+            "finished_at": None,
+        }
+
+    return {"job_id": job_id}
+
+
+def _make_job_callbacks(job_id: str):
+    def _progress_cb(stage: str, pct: int, label: str, state: str) -> None:
+        with _COMPLIANCE_JOBS_LOCK:
+            job = _COMPLIANCE_JOBS.get(job_id)
+            if not job or job["cancelled"]:
+                return
+            job["stages"][stage] = {"progress": pct, "label": label, "status": state}
+
+    def _cancel_check() -> bool:
+        with _COMPLIANCE_JOBS_LOCK:
+            job = _COMPLIANCE_JOBS.get(job_id)
+            return bool(job and job["cancelled"])
+
+    return _progress_cb, _cancel_check
+
+
+@router.post("/check-compliance/extract/{job_id}")
+async def start_extract_compliance(
+    job_id: str,
+    current_user: dict = Depends(auth.require_role("pengguna")),
+):
+    """Start the Extract stage (Pass 0-1) in background for an uploaded job."""
+    with _COMPLIANCE_JOBS_LOCK:
+        job = _COMPLIANCE_JOBS.get(job_id)
+        if not job or job["user_id"] != str(current_user["id"]):
+            raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+        if job["cancelled"]:
+            return {"job_id": job_id, "status": "cancelled"}
+        if job["status"] in ("extracting", "extracted", "analyzing", "completed"):
+            return {"job_id": job_id, "status": job["status"]}
+        job["status"] = "extracting"
+        temp_path = job["temp_path"]
+        clean_filename = job["clean_filename"]
+        use_ocr = job["use_ocr"]
+        pihak_kita = job["pihak_kita"]
+        peran_kita = job["peran_kita"]
+
+    _progress_cb, _cancel_check = _make_job_callbacks(job_id)
+
+    def _worker() -> None:
+        try:
+            extracted = _run_extract_pass(
+                temp_path, clean_filename, use_ocr, pihak_kita, peran_kita,
+                progress_cb=_progress_cb, cancel_check=_cancel_check,
+            )
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j and not j["cancelled"]:
+                    j["extracted"] = extracted
+                    j["status"] = "extracted"
+        except _ComplianceCancelled:
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["status"] = "cancelled"
+                    j["finished_at"] = time.time()
+        except HTTPException as he:
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["status"] = "failed"
+                    j["error"] = he.detail
+                    j["finished_at"] = time.time()
+        except Exception as e:
+            print(f"Compliance extract error: {e}")
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["status"] = "failed"
+                    j["error"] = "Terjadi kesalahan saat mengekstrak dokumen."
+                    j["finished_at"] = time.time()
+        finally:
+            _cleanup_temp_path(temp_path)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": job_id, "status": "extracting"}
+
+
+@router.post("/check-compliance/analyze/{job_id}")
+async def start_analyze_compliance(
+    job_id: str,
+    current_user: dict = Depends(auth.require_role("pengguna")),
+):
+    """Start the Analyze stage (Pass 2-4) in background for an extracted job."""
+    with _COMPLIANCE_JOBS_LOCK:
+        job = _COMPLIANCE_JOBS.get(job_id)
+        if not job or job["user_id"] != str(current_user["id"]):
+            raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+        if job["cancelled"]:
+            return {"job_id": job_id, "status": "cancelled"}
+        if job["status"] in ("analyzing", "completed"):
+            return {"job_id": job_id, "status": job["status"]}
+        if not job.get("extracted"):
+            raise HTTPException(status_code=409, detail="Dokumen belum selesai diekstrak.")
+        job["status"] = "analyzing"
+        extracted = job["extracted"]
+        report_id = job["report_id"]
+        job_user = job["current_user"]
+
+    _progress_cb, _cancel_check = _make_job_callbacks(job_id)
+
+    def _worker() -> None:
+        try:
+            out_payload = _run_analyze_pass(
+                extracted, report_id, job_user,
+                progress_cb=_progress_cb, cancel_check=_cancel_check,
+            )
+            try:
+                _record_matched_regulations(out_payload)
+            except Exception as e:
+                print(f"[Compliance] Freshness match record skipped: {e}")
+
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j and not j["cancelled"]:
+                    j["status"] = "completed"
+                    j["result"] = out_payload
+                    j["extracted"] = None
+                    j["finished_at"] = time.time()
+        except _ComplianceCancelled:
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["status"] = "cancelled"
+                    j["finished_at"] = time.time()
+        except HTTPException as he:
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["status"] = "failed"
+                    j["error"] = he.detail
+                    j["finished_at"] = time.time()
+        except Exception as e:
+            print(f"Compliance analyze error: {e}")
+            with _COMPLIANCE_JOBS_LOCK:
+                j = _COMPLIANCE_JOBS.get(job_id)
+                if j:
+                    j["status"] = "failed"
+                    j["error"] = "Terjadi kesalahan internal saat menganalisis dokumen."
+                    j["finished_at"] = time.time()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": job_id, "status": "analyzing"}
+
+
+@router.get("/check-compliance/status/{job_id}")
+async def get_check_compliance_status(
+    job_id: str,
+    current_user: dict = Depends(auth.require_role("pengguna")),
+):
+    """Return live per-stage progress and final payload for a compliance job."""
+    with _COMPLIANCE_JOBS_LOCK:
+        job = _COMPLIANCE_JOBS.get(job_id)
+        if not job or job["user_id"] != str(current_user["id"]):
+            raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+        return {
+            "job_id": job["job_id"],
+            "status": job["status"],
+            "stages": {k: dict(v) for k, v in job["stages"].items()},
+            "result": job["result"],
+            "error": job["error"],
+        }
+
+
+@router.post("/check-compliance/cancel/{job_id}")
+async def cancel_check_compliance(
+    job_id: str,
+    current_user: dict = Depends(auth.require_role("pengguna")),
+):
+    """Mark an in-flight compliance job as cancelled."""
+    temp_to_clean = None
+    with _COMPLIANCE_JOBS_LOCK:
+        job = _COMPLIANCE_JOBS.get(job_id)
+        if not job or job["user_id"] != str(current_user["id"]):
+            raise HTTPException(status_code=404, detail="Job tidak ditemukan.")
+        job["cancelled"] = True
+        temp_to_clean = job.get("temp_path")
+        if job["status"] in ("uploaded", "extracting", "extracted", "analyzing"):
+            job["status"] = "cancelled"
+            job["finished_at"] = time.time()
+        status = job["status"]
+    _cleanup_temp_path(temp_to_clean)
+    return {"job_id": job_id, "status": status}
+
+
 @router.post("/check-compliance")
 async def check_compliance(
     background_tasks: BackgroundTasks,
@@ -1131,325 +2071,15 @@ async def check_compliance(
     """
     Accepts a document upload (PDF, DOCX, XLSX, PPTX, JPG, PNG, TXT), extracts text,
     and uses a multi-step LLM pipeline to cross-check clauses against the OJK repository.
-
-    All blocking work (file parsing, multiple LLM round trips, ThreadPoolExecutor clause
-    analysis) is offloaded to a threadpool via run_in_threadpool so the uvicorn event loop
-    remains free to serve other requests while the analysis runs.  The same fix was applied
-    to /analyze and /analyze-pasals (bug_reports.md 2026-10-07); this endpoint had the same
-    problem and is now patched consistently.
     """
-    allowed_exts = ['.pdf', '.docx', '.xlsx', '.pptx', '.jpg', '.jpeg', '.png', '.txt']
-    ext = os.path.splitext(file.filename.lower())[1]
-
-    if ext not in allowed_exts:
-        raise HTTPException(status_code=400, detail="Format file tidak didukung. Harap unggah PDF, DOCX, XLSX, PPTX, JPG, PNG, atau TXT.")
-
-    MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
-    file.file.seek(0, 2)
-    file_size = file.file.tell()
-    file.file.seek(0)
-
-    if file_size > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="File too large (max 50MB)")
-
-    upload_id = str(uuid.uuid4())[:8]
-    clean_filename = os.path.basename(file.filename)
-    if not clean_filename or clean_filename in ('.', '..'):
-        raise HTTPException(status_code=400, detail="Nama file tidak valid.")
-    temp_path = os.path.join(PDFS_DIR, f"temp_check_{upload_id}_{clean_filename}")
-
-    with open(temp_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    # ── Blocking pipeline extracted to a sync function ───────────────────────
-    # run_in_threadpool hands this to a worker thread so the event loop is
-    # free throughout the multi-minute analysis (file parsing, 4-6 sequential
-    # LLM calls, up to 20 parallel per-clause LLM calls via ThreadPoolExecutor).
-    # HTTPException is re-raised transparently; any other exception is wrapped
-    # in a 500 by the outer handler.
-    def _run_pipeline() -> dict:
-        from services.rag_service import (
-            understand_document, extract_signing_date, extract_duration_months,
-            extract_explicit_end_date, extract_pasal_items, llm_extract_pasal_items,
-            get_user_exclusions,
-        )
-
-        # 🔍 Pass 0: Multi-Format Extraction ──────────────────────────────────
-        print(f"[Compliance] Starting extraction for: {file.filename}")
-        is_ocr = use_ocr.lower() == "true"
-        bilingual_meta = None
-        if not is_ocr:
-            try:
-                from services import bilingual_extractor
-                fname_lower = (file.filename or "").lower()
-                if fname_lower.endswith(".pdf"):
-                    bilingual_meta = bilingual_extractor.extract_bilingual_from_pdf(temp_path)
-                elif fname_lower.endswith(".docx"):
-                    bilingual_meta = bilingual_extractor.extract_bilingual_from_docx(temp_path)
-            except Exception as be:
-                print(f"[Compliance] Bilingual pre-scan skipped: {be}")
-                bilingual_meta = None
-
-        if bilingual_meta and bilingual_meta.get("is_bilingual") and bilingual_meta.get("segments"):
-            from services import bilingual_extractor
-            gov_lang = bilingual_meta.get("governing_language") or "id"
-            full_text = bilingual_extractor.build_governing_text(bilingual_meta["segments"], gov_lang)
-            if len(full_text.strip()) < 100:
-                full_text = extract_text_multi_format(temp_path, file.filename, use_ocr=is_ocr)
-        else:
-            full_text = extract_text_multi_format(temp_path, file.filename, use_ocr=is_ocr)
-        text_snippet = full_text[:250000]
-
-        if len(text_snippet.strip()) < 100:
-            raise HTTPException(
-                status_code=400,
-                detail="Dokumen tidak dapat dibaca atau teks kurang dari 100 karakter. Jika dokumen berupa pindaian (scan) atau gambar dalam DOCX/PDF, pastikan gambar terbaca jelas atau aktifkan opsi OCR."
-            )
-
-        # ── Pass 0A + 0B + 0C in Parallel ────────────────────────────────
-        print("[Compliance] Pass 0A/0B/0C: Extracting metadata, signing date & duration in parallel...")
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as p0_pool:
-            fut_ctx = p0_pool.submit(understand_document, full_text)
-            fut_date = p0_pool.submit(extract_signing_date, full_text)
-            fut_dur = p0_pool.submit(extract_duration_months, full_text)
-            doc_ctx = fut_ctx.result()
-            tanggal_pembuatan = fut_date.result()
-            durasi_bulan = fut_dur.result()
-
-        doc_type = doc_ctx.get("jenis_dokumen", "Kontrak")
-        pihak_1  = doc_ctx.get("pihak_pertama", "Pihak Pertama")
-        pihak_2  = doc_ctx.get("pihak_kedua", "Pihak Kedua")
-        sektor   = doc_ctx.get("sektor_bisnis", "umum")
-        pokok    = doc_ctx.get("pokok_perjanjian", "")
-
-        # ── Whose side are we scoring? (2026-11-11) ───────────────────────
-        # The upload modal sends a POSITION ("pertama"/"kedua"), because the
-        # literal party names only exist after this metadata pass. Unknown
-        # values fall back to the first party so an old client never breaks.
-        posisi_raw = (pihak_kita or "pertama").strip().lower()
-        pihak_kita_key = "kedua" if posisi_raw == "kedua" else "pertama"
-        pihak_kita_nama = pihak_2 if pihak_kita_key == "kedua" else pihak_1
-        peran_kita_clean = favorability.normalize_peran(peran_kita)
-        print(f"[Compliance] Scoring position for: {pihak_kita_nama} ({peran_kita_clean or 'peran tidak ditentukan'})")
-
-        # ── Compute expiry date ───────────────────────────────────────────
-        tanggal_berakhir = None
-        if tanggal_pembuatan and durasi_bulan:
-            try:
-                start_date = datetime.strptime(tanggal_pembuatan, "%Y-%m-%d")
-                end_date = start_date + relativedelta(months=int(durasi_bulan))
-                tanggal_berakhir = end_date.strftime("%Y-%m-%d")
-                print(f"[Compliance] Expiry computed: {tanggal_pembuatan} + {durasi_bulan}mo = {tanggal_berakhir}")
-            except Exception as e:
-                print(f"[Compliance] Failed to compute expiry: {e}")
-
-        # ── Pass 0D: Explicit end date fallback ───────────────────────────
-        if not tanggal_berakhir:
-            print("[Compliance] Computation failed/missing, attempting explicit end date extraction...")
-            tanggal_berakhir = extract_explicit_end_date(full_text)
-
-        # ── Pass 1: Clause Extraction ─────────────────────────────────────
-        print("[Compliance] Pass 1: Extracting clauses & sections...")
-        pasal_items = extract_pasal_items(text_snippet, max_items=80, max_chars_per_pasal=4000)
-
-        # Fallback to LLM extractor for non-standard contracts
-        if len(pasal_items) < 2:
-            print("[Compliance] Regex found <2 clauses, falling back to LLM extractor...")
-            pasal_items = llm_extract_pasal_items(full_text, max_items=80)
-
-        # Final fallback: treat whole document as one unit
-        if not pasal_items:
-            pasal_items = [{"pasal": "Dokumen Keseluruhan", "deskripsi": text_snippet[:1200]}]
-
-        print(f"[Compliance] Found {len(pasal_items)} clauses. Running analysis...")
-
-        # ── Pass 3B (Gap Detector) launched early in parallel with Pass 2 ──
-        # gap_detector only depends on pasal_items, doc_ctx, and text_snippet,
-        # so starting it now hides its LLM latency behind Pass 2 & Pass 3.
-        detected_contract_type = doc_ctx.get("archetype") or "GENERAL"
-        missing_clauses: list = []
-
-        def _run_pass3b():
-            nonlocal detected_contract_type, missing_clauses
-            try:
-                from services import gap_detector
-                is_bilingual_doc = bool(bilingual_meta and bilingual_meta.get("is_bilingual"))
-                detected_contract_type, missing_clauses = gap_detector.detect_missing_clauses(
-                    pasal_items=pasal_items,
-                    contract_type=detected_contract_type,
-                    doc_type=doc_type,
-                    pihak_kita=pihak_kita_nama,
-                    peran_kita=peran_kita_clean,
-                    is_bilingual=is_bilingual_doc,
-                    full_text=text_snippet,
-                    filename=clean_filename,
-                )
-                print(f"[Compliance] Gap detector ({detected_contract_type}): {len(missing_clauses)} gap(s) found")
-            except Exception as e:
-                print(f"[Compliance] Gap detector skipped: {e}")
-
-        gap_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        f3b = gap_pool.submit(_run_pass3b)
-
-        try:
-            # ── Pass 2: Per-clause RAG + CrossEncoder Rerank + Batched LLM ───
-            COSINE_THRESHOLD = 0.45  # tightened from 0.60 to reduce wrong-domain citations
-            # B2: load the per-user exclusion set once (≤5 worker threads × ≤20
-            # clauses would otherwise re-read it); uid binds the internal-chunk branch.
-            uid = str(current_user["id"])
-            excluded = get_user_exclusions(current_user["id"])
-            rid = report_id if report_id else None   # B3: '' / None => no narrowing
-
-            from services.scraper.category_classifier import classify_contract_categories
-            contract_categories = classify_contract_categories(
-                f"{doc_type}\n{sektor}\n{pokok}\n{text_snippet[:6000]}"
-            )
-            print(f"[Compliance] Category routing: {contract_categories}")
-
-            clauses_to_check = pasal_items[:80]
-            # Batch-embed all clause search queries in one forward pass
-            from services.embed_service import embed_documents
-            clause_queries = [
-                f"[{doc_type}] [{sektor}] {(c.get('deskripsi') or '')[:400]}"
-                for c in clauses_to_check
-            ]
-            clause_vecs = embed_documents(clause_queries) if clause_queries else []
-
-            def _retrieve_worker(args):
-                idx, (c, vec) = args
-                ctx = _retrieve_clause_context(
-                    c, doc_type, sektor, COSINE_THRESHOLD, uid, excluded, rid,
-                    contract_categories=contract_categories,
-                    precomputed_vec=vec,
-                )
-                return idx, ctx
-
-            retrieved: list[tuple[int, Optional[dict]]] = []
-            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-                for item in executor.map(_retrieve_worker, enumerate(zip(clauses_to_check, clause_vecs))):
-                    retrieved.append(item)
-
-            ordered_results: dict[int, dict] = {}
-            regulated_items: list[tuple[int, dict]] = []
-            for idx, ctx in retrieved:
-                if ctx is None:
-                    continue
-                if not ctx["relevant_refs"]:
-                    ordered_results[idx] = _unregulated_clause_result(ctx)
-                else:
-                    regulated_items.append((idx, ctx))
-
-            batch_size = max(1, int(os.environ.get("COMPLIANCE_CLAUSE_BATCH_SIZE", "4")))
-            batches = [
-                regulated_items[i:i + batch_size]
-                for i in range(0, len(regulated_items), batch_size)
-            ]
-
-            def _verify_batch_worker(batch: list[tuple[int, dict]]) -> list[tuple[int, dict]]:
-                batch_ctxs = [ctx for _, ctx in batch]
-                verified = verify_clauses_batch(
-                    batch_ctxs, doc_type, pihak_1, pihak_2, sektor, pokok,
-                    pihak_kita_nama, peran_kita_clean,
-                )
-                return [(idx, res) for (idx, _), res in zip(batch, verified)]
-
-            if batches:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-                    for batch_out in executor.map(_verify_batch_worker, batches):
-                        for idx, res in batch_out:
-                            ordered_results[idx] = res
-
-            results = [ordered_results[i] for i in sorted(ordered_results)]
-
-            # ── Pass 3: Commercial-position sweep ────────────────────────────
-            try:
-                filled = favorability.sweep(results, doc_type, pihak_kita_nama, peran_kita_clean)
-                print(f"[Compliance] Position sweep filled {filled} clause(s)")
-            except Exception as e:
-                print(f"[Compliance] Position sweep skipped: {e}")
-
-            f3b.result()
-        finally:
-            gap_pool.shutdown(wait=True)
-
-        # ── Pass 4: Document-Level Summary ───────────────────────────────
-        fatal_count        = sum(1 for r in results if r["status"] == "FATAL")
-        beresiko_count     = sum(1 for r in results if r["status"] == "BERESIKO")
-        sesuai_count       = sum(1 for r in results if r["status"] == "SESUAI")
-        tidak_diatur_count = sum(1 for r in results if r["status"] == "TIDAK DIATUR")
-
-        # Calculate score only against regulated clauses
-        regulated_count = len(results) - tidak_diatur_count
-        skor = round((sesuai_count / max(regulated_count, 1)) * 100) if regulated_count > 0 else 100
-
-        # Commercial position tally (independent of the compliance score; a
-        # lawful clause can still be one-sided).
-        menguntungkan_count = sum(1 for r in results if r.get("posisi_perusahaan") == "MENGUNTUNGKAN")
-        merugikan_count     = sum(1 for r in results if r.get("posisi_perusahaan") == "MERUGIKAN")
-        netral_count        = len(results) - menguntungkan_count - merugikan_count
-        skor_posisi = round(((menguntungkan_count - merugikan_count) / max(len(results), 1)) * 100)
-
-        summary = {
-            "jenis_dokumen": doc_type,
-            "pihak_pertama": pihak_1,
-            "pihak_kedua": pihak_2,
-            "sektor_bisnis": sektor,
-            "pokok_perjanjian": pokok,
-            "tanggal_berakhir": tanggal_berakhir,
-            "total_klausul": len(results),
-            "sesuai": sesuai_count,
-            "beresiko": beresiko_count,
-            "fatal": fatal_count,
-            "tidak_diatur": tidak_diatur_count,
-            "skor_kepatuhan": skor,
-            "pihak_kita": pihak_kita_nama,
-            "peran_kita": peran_kita_clean,
-            "klausul_menguntungkan": menguntungkan_count,
-            "klausul_merugikan": merugikan_count,
-            "klausul_netral": netral_count,
-            "skor_posisi": skor_posisi,
-            "detected_contract_type": detected_contract_type,
-            "missing_clauses_count": len(missing_clauses),
-        }
-
-        print(f"[Compliance] Done. Score: {summary['skor_kepatuhan']}% | "
-              f"SESUAI={sesuai_count} BERESIKO={beresiko_count} FATAL={fatal_count} | "
-              f"posisi: +{menguntungkan_count} / -{merugikan_count} / ={netral_count}")
-
-        out_payload = {
-            "report": results,
-            "summary": summary,
-            "detected_contract_type": detected_contract_type,
-            "missing_clauses": missing_clauses,
-        }
-        if bilingual_meta and bilingual_meta.get("is_bilingual"):
-            from services import bilingual_extractor
-            out_payload["layout_mode"] = bilingual_meta.get("layout_mode", "bilingual_parallel")
-            out_payload["column_order"] = bilingual_meta.get("column_order")
-            out_payload["governing_language"] = bilingual_meta.get("governing_language", "id")
-            out_payload["segments"] = bilingual_meta.get("segments", [])
-            out_payload["translation_discrepancies"] = bilingual_extractor.find_translation_discrepancies(
-                bilingual_meta.get("segments", [])
-            )
-        return out_payload
-
+    temp_path, clean_filename = _save_compliance_upload(file)
     try:
-        out_payload = await run_in_threadpool(_run_pipeline)
-        matched_ids = {
-            sr["regulation_id"]
-            for clause in out_payload.get("report") or []
-            for sr in clause.get("supporting_regulations") or []
-            if sr.get("regulation_id") is not None
-        }
-        if matched_ids:
-            from services.freshness.live_verifier import (
-                record_regulation_matches,
-                refresh_stale_regulations_background,
-            )
-            with pg_service.get_conn() as conn:
-                stale_ids = record_regulation_matches(conn, matched_ids)
-            if stale_ids:
-                background_tasks.add_task(refresh_stale_regulations_background, stale_ids)
+        out_payload = await run_in_threadpool(
+            _execute_compliance_pipeline,
+            temp_path, clean_filename, use_ocr, report_id,
+            pihak_kita, peran_kita, current_user,
+        )
+        _record_matched_regulations(out_payload, background_tasks)
         return out_payload
     except HTTPException:
         raise
@@ -1457,7 +2087,6 @@ async def check_compliance(
         print(f"Compliance checker unexpected error: {e}")
         raise HTTPException(status_code=500, detail="Terjadi kesalahan internal saat memproses dokumen.")
     finally:
-        # Automagically clean up uploaded PKS memory footprint
         if os.path.exists(temp_path):
             try:
                 os.remove(temp_path)

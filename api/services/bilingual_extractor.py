@@ -307,6 +307,28 @@ def extract_bilingual_from_docx(docx_path: str) -> dict:
 def extract_bilingual_from_pdf(pdf_path: str) -> dict:
     """Extract canonical bilingual segments from a PDF file (bordered + borderless fallback)."""
     doc = fitz.open(pdf_path)
+
+    # Fast-exit for clearly monolingual Indonesian PDFs before running expensive
+    # per-page PyMuPDF find_tables(vertical_strategy="text") across all pages.
+    sample_text = " ".join(
+        doc.load_page(p).get_text("text")
+        for p in range(min(3, len(doc)))
+    )
+    sample_words = re.findall(r"[A-Za-z]+", sample_text.lower())
+    sample_id_hits = sum(1 for w in sample_words if w in _ID_STOPWORDS)
+    sample_en_hits = sum(1 for w in sample_words if w in _EN_STOPWORDS)
+    if sample_id_hits >= 15 and sample_en_hits == 0:
+        doc.close()
+        return {
+            "is_bilingual": False,
+            "layout_mode": "monolingual",
+            "source_layout": "monolingual",
+            "border_style": "bordered",
+            "column_order": None,
+            "governing_language": "id",
+            "segments": [],
+        }
+
     segments: list[dict] = []
     detected_order: Optional[list[str]] = None
     saw_borderless_table = False
