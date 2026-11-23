@@ -1733,8 +1733,15 @@ def _run_analyze_pass(
     beresiko_count     = sum(1 for r in results if r["status"] == "BERESIKO")
     sesuai_count       = sum(1 for r in results if r["status"] == "SESUAI")
     tidak_diatur_count = sum(1 for r in results if r["status"] == "TIDAK DIATUR")
+    error_count        = sum(1 for r in results if r["status"] == "ERROR")
 
-    regulated_count = len(results) - tidak_diatur_count
+    if error_count > 0 and (fatal_count + beresiko_count + sesuai_count) == 0:
+        raise HTTPException(
+            status_code=503,
+            detail="Layanan AI sedang mengalami gangguan koneksi sementara (server LLM tidak merespons). Silakan coba lagi dalam beberapa saat.",
+        )
+
+    regulated_count = len(results) - tidak_diatur_count - error_count
     skor = round((sesuai_count / max(regulated_count, 1)) * 100) if regulated_count > 0 else 100
 
     menguntungkan_count = sum(1 for r in results if r.get("posisi_perusahaan") == "MENGUNTUNGKAN")

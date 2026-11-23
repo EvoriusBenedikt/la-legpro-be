@@ -658,6 +658,84 @@ def export_compliance_analysis_pdf_get(
     )
 
 
+class ExportRecommendationsRequest(BaseModel):
+    report_id: Optional[str] = None
+    filename: Optional[str] = None
+    contract_type: Optional[str] = None
+    summary: Optional[dict] = None
+    missing_clauses: Optional[list] = None
+    recommendations: Optional[list] = None
+    format: str = "pdf"
+    locale: str = "id"
+
+
+@router.post("/compliance-history/export-recommendations")
+def export_ai_recommendations_post(
+    req: ExportRecommendationsRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    from fastapi.responses import Response
+    from services.recommendations_export import (
+        generate_recommendations_docx,
+        generate_recommendations_pdf,
+    )
+
+    filename = req.filename or "Contract_Recommendations"
+    summary = req.summary or {}
+    contract_type = req.contract_type or ""
+    missing_clauses = req.missing_clauses if req.missing_clauses is not None else []
+    recommendations = req.recommendations if req.recommendations is not None else []
+
+    if req.report_id:
+        row = pg_service.query_one(
+            "SELECT filename, results_json FROM compliance_history WHERE id = %s AND (user_id = %s OR EXISTS ("
+            "  SELECT 1 FROM workspace_collaborators wc WHERE wc.notebook_id = COALESCE(compliance_history.notebook_id, compliance_history.id) AND wc.user_id = %s"
+            "))",
+            (req.report_id, current_user["id"], current_user["id"]),
+        )
+        if row:
+            filename = req.filename or row.get("filename") or filename
+            raw_json = row.get("results_json")
+            stored = json.loads(raw_json) if isinstance(raw_json, str) else (raw_json or {})
+            if not summary:
+                summary = stored.get("summary") or {}
+            if not contract_type:
+                contract_type = stored.get("detected_contract_type") or summary.get("detected_contract_type") or "GENERAL"
+            if req.missing_clauses is None:
+                missing_clauses = stored.get("missing_clauses") or []
+
+    safe_base = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(filename)[0]).strip("_") or "AI_Recommendations"
+    fmt = (req.format or "pdf").strip().lower()
+    if fmt == "docx":
+        docx_bytes = generate_recommendations_docx(
+            filename=filename,
+            contract_type=contract_type or "GENERAL",
+            summary=summary,
+            missing_clauses=missing_clauses,
+            recommendations=recommendations,
+            locale=req.locale,
+        )
+        return Response(
+            content=docx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{safe_base}_AI_Recommendations.docx"'},
+        )
+
+    pdf_bytes = generate_recommendations_pdf(
+        filename=filename,
+        contract_type=contract_type or "GENERAL",
+        summary=summary,
+        missing_clauses=missing_clauses,
+        recommendations=recommendations,
+        locale=req.locale,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{safe_base}_AI_Recommendations.pdf"'},
+    )
+
+
 def _contract_file_dir() -> str:
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "contracts")
 
