@@ -734,6 +734,26 @@ async def chat_endpoint(
             "menyatakan gambar tidak tersedia atau tidak ada informasi tentang gambar."
         )
 
+    try:
+        from services import custom_rules as _custom_rules
+        _chat_rules = _custom_rules.get_effective_rules(
+            workspace_id=getattr(req, "notebook_id", None) or getattr(req, "workspace_id", None),
+            report_id=getattr(req, "report_id", None),
+        )
+        _chat_rules = _custom_rules.select_relevant_rules(
+            _chat_rules, clause_text=last_user_message
+        )
+        _chat_rules_block = _custom_rules.format_rules_for_prompt(_chat_rules, include_fallback=True)
+        if _chat_rules_block:
+            system_prompt += (
+                "\n\nPLAYBOOK / ATURAN INTERNAL TIM LEGAL (WAJIB DIPERHATIKAN):\n"
+                f"{_chat_rules_block}\n"
+                "Saat memberikan opini hukum atau saran kontrak, pertimbangkan aturan internal tim legal di atas "
+                "dan tandai secara jelas jika ada konflik dengan batas kebijakan internal perusahaan."
+            )
+    except Exception:
+        pass
+
     enriched_user_prompt = (
         f"{lang_rule}\n\n"
         f"USER QUESTION:\n{last_user_message}\n\n"

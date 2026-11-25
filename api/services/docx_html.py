@@ -324,10 +324,16 @@ def para_css(p) -> dict:
         else:
             css["line-height"] = _pt(float(ls) * 1.17) if float(ls) <= 3 else "normal"
     li, fi = _pf_value(p, "left_indent"), _pf_value(p, "first_line_indent")
-    if li is not None and li.pt:
-        css["margin-left"] = f"{_pt(li.pt)}pt"
-    if fi is not None and fi.pt:
-        css["text-indent"] = f"{_pt(fi.pt)}pt"
+    li_pt = max(0.0, float(li.pt)) if (li is not None and li.pt) else 0.0
+    fi_pt = float(fi.pt) if (fi is not None and fi.pt) else 0.0
+    # Prevent hanging indents (negative first_line_indent) from poking left of the
+    # paragraph/cell box when Word's left_indent lives on numbering.xml instead of pPr.
+    if fi_pt < 0 and li_pt < -fi_pt:
+        li_pt = -fi_pt
+    if li_pt:
+        css["margin-left"] = f"{_pt(li_pt)}pt"
+    if fi_pt:
+        css["text-indent"] = f"{_pt(fi_pt)}pt"
     shd = p._p.xpath("./w:pPr/w:shd/@w:fill")
     if shd and shd[0].lower() not in ("auto",):
         css["background-color"] = f"#{shd[0]}"

@@ -1378,10 +1378,27 @@ def get_editor_draft(
     missing_clauses = ch_results.get("missing_clauses") or []
 
     kb_meta = pg_service.query_one(
-        "SELECT COALESCE(kb_stale, FALSE) AS kb_stale, kb_stale_reason "
+        "SELECT COALESCE(kb_stale, FALSE) AS kb_stale, kb_stale_reason, notebook_id, created_at "
         "FROM compliance_history WHERE id = %s",
         (report_id,),
     ) or {}
+
+    rules_stale = False
+    rules_stale_reason = None
+    try:
+        from services import custom_rules as _custom_rules
+        latest_rule_ts = _custom_rules.get_latest_rules_updated_at(
+            workspace_id=kb_meta.get("notebook_id"),
+            report_id=report_id,
+        )
+        report_ts = kb_meta.get("created_at")
+        if latest_rule_ts and report_ts:
+            report_iso = report_ts.isoformat() if hasattr(report_ts, "isoformat") else str(report_ts)
+            if str(latest_rule_ts) > str(report_iso):
+                rules_stale = True
+                rules_stale_reason = "Custom Legal Playbook rules were updated after this contract was analyzed."
+    except Exception:
+        pass
 
     return {
         "report_id": report_id,
@@ -1398,8 +1415,10 @@ def get_editor_draft(
         "translation_discrepancies": discrepancies,
         "detected_contract_type": detected_contract_type,
         "missing_clauses": missing_clauses,
-        "kb_stale": bool(kb_meta.get("kb_stale")),
-        "kb_stale_reason": kb_meta.get("kb_stale_reason"),
+        "kb_stale": bool(kb_meta.get("kb_stale")) or rules_stale,
+        "kb_stale_reason": kb_meta.get("kb_stale_reason") or rules_stale_reason,
+        "rules_stale": rules_stale,
+        "rules_stale_reason": rules_stale_reason,
     }
 
 
@@ -1672,17 +1691,23 @@ def ai_assist_clause(
 ):
     verify_report_access(report_id, current_user["id"])
 
+    from services import bilingual_glossary
+    _hist_row = pg_service.query_one(
+        "SELECT results_json FROM compliance_history WHERE id = %s",
+        (report_id,),
+    )
+    _hist_data = {}
+    if _hist_row and _hist_row.get("results_json"):
+        try:
+            _hist_data = json.loads(_hist_row["results_json"]) or {}
+        except Exception:
+            _hist_data = {}
+    _glossary_block = bilingual_glossary.format_glossary_prompt_block(
+        _hist_data.get("bilingual_glossary") or []
+    )
+
     if (req.mode or "").strip().lower() == "draft_missing_clause":
-        row = pg_service.query_one(
-            "SELECT results_json FROM compliance_history WHERE id = %s",
-            (report_id,),
-        )
-        summary = {}
-        if row and row.get("results_json"):
-            try:
-                summary = (json.loads(row["results_json"]) or {}).get("summary") or {}
-            except Exception:
-                summary = {}
+        summary = _hist_data.get("summary") or {}
         pihak_kita = summary.get("pihak_kita") or summary.get("pihak_pertama") or "Pihak Pertama"
         peran_kita = summary.get("peran_kita") or ""
         party_ctx = f"{pihak_kita} ({peran_kita})" if peran_kita else pihak_kita
@@ -1701,7 +1726,8 @@ def ai_assist_clause(
                     f"Lindungi kepentingan pihak kita: {party_ctx}.\n"
                     f"Panduan Hukum/Komersial: {guidance}\n"
                     f"Poin Wajib:\n{elems_block}\n"
-                    f"Detail Kesepakatan Pengguna: {deal_terms or 'Gunakan standar perlindungan korporasi yang wajar.'}\n\n"
+                    f"Detail Kesepakatan Pengguna: {deal_terms or 'Gunakan standar perlindungan korporasi yang wajar.'}"
+                    f"{_glossary_block}\n\n"
                     "Kembalikan HANYA JSON valid tanpa markdown:\n"
                     '{"draft_id": "<teks klausul lengkap Bahasa Indonesia dengan ayat (1), (2), ...>", '
                     '"draft_en": "<matching English legal translation with (1), (2), ...>"}'
@@ -1759,7 +1785,8 @@ def ai_assist_clause(
             "Tulis ulang klausul kontrak berikut dalam Bahasa Indonesia hukum yang tegas, jelas, dan patuh regulasi.\n\n"
             f"Fokus Perbaikan: {req.preset}\n"
             f"Rekomendasi Kepatuhan: {rec or 'Pastikan keseimbangan hak dan kewajiban serta kepatuhan OJK.'}\n"
-            f"Klausul Asli:\n{clause}\n\n"
+            f"Klausul Asli:\n{clause}"
+            f"{_glossary_block}\n\n"
             "Berikan HANYA teks klausul hasil perbaikan tanpa pembuka atau penutup."
         )
         rewritten = call_llm([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=600)
@@ -2323,6 +2350,124 @@ def mark_contract_read(
     verify_report_access(report_id, current_user["id"])
     doc_notifications.mark_document_as_read(report_id, current_user["id"])
     return None
+
+
+class GlossaryUpdateRequest(BaseModel):
+    glossary: list[dict] = []
+
+
+class GlossaryRecheckRequest(BaseModel):
+    content_html: Optional[str] = None
+
+
+@router.get("/contracts/{report_id}/editor/glossary")
+def get_editor_glossary(
+    report_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    verify_report_access(report_id, current_user["id"])
+    row = pg_service.query_one(
+        "SELECT results_json FROM compliance_history WHERE id = %s",
+        (report_id,),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Document report not found")
+    try:
+        data = json.loads(row.get("results_json") or "{}")
+    except Exception:
+        data = {}
+    is_bilingual = bool(
+        data.get("layout_mode") == "bilingual_parallel"
+        or data.get("segments")
+        or data.get("bilingual_glossary")
+    )
+    glossary = data.get("bilingual_glossary")
+    mismatches = data.get("terminology_mismatches")
+    if glossary is None and data.get("segments"):
+        from services import bilingual_glossary
+        segs = data.get("segments") or []
+        glossary = bilingual_glossary.extract_bilingual_glossary(segs, allow_llm_fallback=False)
+        mismatches = bilingual_glossary.check_terminology_consistency(segs, glossary)
+        data["bilingual_glossary"] = glossary
+        data["terminology_mismatches"] = mismatches
+        pg_service.execute(
+            "UPDATE compliance_history SET results_json = %s WHERE id = %s",
+            (json.dumps(data), report_id),
+        )
+    return {
+        "is_bilingual": is_bilingual,
+        "glossary": glossary or [],
+        "mismatches": mismatches or [],
+    }
+
+
+@router.put("/contracts/{report_id}/editor/glossary")
+def update_editor_glossary(
+    report_id: str,
+    req: GlossaryUpdateRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    verify_report_access(report_id, current_user["id"])
+    from services import bilingual_glossary
+
+    row = pg_service.query_one(
+        "SELECT results_json FROM compliance_history WHERE id = %s",
+        (report_id,),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Document report not found")
+    try:
+        data = json.loads(row.get("results_json") or "{}")
+    except Exception:
+        data = {}
+
+    sanitized = bilingual_glossary.sanitize_glossary_payload(req.glossary)
+    data["bilingual_glossary"] = sanitized
+    pg_service.execute(
+        "UPDATE compliance_history SET results_json = %s WHERE id = %s",
+        (json.dumps(data), report_id),
+    )
+    return {"glossary": sanitized}
+
+
+@router.post("/contracts/{report_id}/editor/glossary/recheck")
+def recheck_editor_glossary(
+    report_id: str,
+    req: GlossaryRecheckRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    verify_report_access(report_id, current_user["id"])
+    from services import bilingual_glossary
+
+    row = pg_service.query_one(
+        "SELECT results_json FROM compliance_history WHERE id = %s",
+        (report_id,),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Document report not found")
+    try:
+        data = json.loads(row.get("results_json") or "{}")
+    except Exception:
+        data = {}
+
+    glossary = data.get("bilingual_glossary") or []
+    segments = []
+    if req.content_html and req.content_html.strip():
+        segments = bilingual_glossary.extract_segments_from_editor_html(req.content_html)
+    if not segments:
+        segments = data.get("segments") or []
+
+    mismatches = bilingual_glossary.check_terminology_consistency(segments, glossary)
+    data["terminology_mismatches"] = mismatches
+    pg_service.execute(
+        "UPDATE compliance_history SET results_json = %s WHERE id = %s",
+        (json.dumps(data), report_id),
+    )
+    return {
+        "mismatches": mismatches,
+        "checked_segments": len(segments),
+        "glossary_count": len(glossary),
+    }
     if not row:
         raise HTTPException(status_code=404, detail="Document report not found")
 

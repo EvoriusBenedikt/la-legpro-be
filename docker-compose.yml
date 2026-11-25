@@ -41,6 +41,8 @@ services:
       - ./run_all_scrapers.py:/app/run_all_scrapers.py
       - ./check_db.py:/app/check_db.py
       - ./evaluate_accuracy.py:/app/evaluate_accuracy.py
+    env_file:
+      - .env
     environment:
       - PYTHONUNBUFFERED=1
       # uvicorn --proxy-headers only honours X-Forwarded-* from these peers

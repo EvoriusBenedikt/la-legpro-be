@@ -400,7 +400,41 @@ def get_compliance_notebooks(current_user: dict = Depends(get_current_user)):
             seen_ids.add(nb_id)
             if not nb.get("recent_documents") or not isinstance(nb.get("recent_documents"), list):
                 nb["recent_documents"] = []
+            nb["fatal_count"] = 0
+            nb["risk_count"] = 0
+            nb["sesuai_count"] = 0
+            nb["total_clauses"] = 0
             all_notebooks.append(nb)
+
+    if all_notebooks:
+        nb_ids = [nb["id"] for nb in all_notebooks]
+        nb_by_id = {nb["id"]: nb for nb in all_notebooks}
+        try:
+            stat_rows = pg_service.query(
+                "SELECT COALESCE(notebook_id, id) AS nb_id, results_json "
+                "FROM compliance_history "
+                "WHERE COALESCE(notebook_id, id) = ANY(%s) AND results_json IS NOT NULL",
+                (nb_ids,),
+            )
+            for sr in stat_rows or []:
+                target = nb_by_id.get(sr.get("nb_id"))
+                if not target:
+                    continue
+                raw_rj = sr.get("results_json")
+                try:
+                    rj = json.loads(raw_rj) if isinstance(raw_rj, str) else (raw_rj or {})
+                except Exception:
+                    rj = {}
+                summary = rj.get("summary") or {}
+                if not isinstance(summary, dict):
+                    continue
+                target["fatal_count"] += int(summary.get("fatal") or 0)
+                target["risk_count"] += int(summary.get("beresiko") or 0)
+                target["sesuai_count"] += int(summary.get("sesuai") or 0)
+                target["total_clauses"] += int(summary.get("total_klausul") or 0)
+        except Exception as e:
+            print(f"[History] Notebook compliance summary aggregation skipped: {e}")
+
     return {"notebooks": sorted(all_notebooks,
                                 key=lambda r: r.get("last_accessed_at") or r["created_at"], reverse=True)}
 
@@ -461,7 +495,7 @@ def get_notebook_documents(report_id: str, current_user: dict = Depends(get_curr
             (notebook_id,))
 
     docs = pg_service.query(
-        "SELECT id, filename, company_name, "
+        "SELECT id, filename, company_name, results_json, "
         "COALESCE(review_status, 'draft') AS review_status, "
         "CASE WHEN results_json IS NULL OR results_json IN ('', '{}') THEN 'analyzing' ELSE 'completed' END AS analysis_status, "
         "to_char(expiration_date, 'YYYY-MM-DD') AS expiration_date, "
@@ -477,6 +511,26 @@ def get_notebook_documents(report_id: str, current_user: dict = Depends(get_curr
     for d in (docs or []):
         d["notification_state"] = notif_map.get(d["id"])
         d["is_muted"] = d["id"] in muted_docs
+        raw_res = d.pop("results_json", None)
+        fatal_c = 0
+        risk_c = 0
+        sesuai_c = 0
+        total_c = 0
+        if raw_res and raw_res not in ("", "{}"):
+            try:
+                parsed = json.loads(raw_res) if isinstance(raw_res, str) else raw_res
+                summ = parsed.get("summary") if isinstance(parsed, dict) else None
+                if isinstance(summ, dict):
+                    fatal_c = int(summ.get("fatal", 0) or 0)
+                    risk_c = int(summ.get("beresiko", 0) or 0)
+                    sesuai_c = int(summ.get("sesuai", 0) or 0)
+                    total_c = int(summ.get("total_klausul", 0) or 0)
+            except Exception:
+                pass
+        d["fatal_count"] = fatal_c
+        d["risk_count"] = risk_c
+        d["sesuai_count"] = sesuai_c
+        d["total_clauses"] = total_c
     result: dict = {
         "documents": docs,
         "notebook_icon": notebook_icon,
@@ -597,6 +651,7 @@ class ExportAnalysisPdfRequest(BaseModel):
     summary: Optional[dict] = None
     results: Optional[list] = None
     missing_clauses: Optional[list] = None
+    playbook_results: Optional[list] = None
     locale: str = "id"
 
 
@@ -612,6 +667,7 @@ def export_compliance_analysis_pdf_post(
     summary = req.summary or {}
     results = req.results or []
     missing_clauses = req.missing_clauses or []
+    playbook_results = req.playbook_results or []
 
     if req.report_id:
         row = pg_service.query_one(
@@ -630,12 +686,15 @@ def export_compliance_analysis_pdf_post(
                 results = stored.get("results") or []
             if not missing_clauses:
                 missing_clauses = stored.get("missing_clauses") or []
+            if not playbook_results:
+                playbook_results = stored.get("playbook_results") or []
 
     pdf_bytes = generate_analysis_pdf(
         filename=filename,
         summary=summary,
         results=results,
         missing_clauses=missing_clauses,
+        playbook_results=playbook_results,
         locale=req.locale,
     )
     safe_base = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(filename)[0]).strip("_") or "Analysis_Report"

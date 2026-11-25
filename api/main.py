@@ -37,7 +37,7 @@ import internal_docs
 import templates
 from routers import admin, admin_access_grants, engineer
 from routers import chat, chat_attachments, repository, knowledge_graph
-from routers import compliance, scraper, taxonomy, rag_sources, editor
+from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso
 from routers.notification import router as notification_router
 from services.app_config import docs_kwargs
 from services.app_state import API_STATS
@@ -144,6 +144,7 @@ if not os.environ.get("PYTEST_CURRENT_TEST"):
     init_main_db()
 
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+app.include_router(sso.router)
 app.include_router(history.router, prefix="/api", tags=["history"])
 app.include_router(internal_docs.router, prefix="/api", tags=["internal_docs"])
 app.include_router(templates.router, prefix="/api", tags=["templates"])
@@ -160,6 +161,7 @@ app.include_router(compliance.router)
 # repository/compliance), so it is included with NO prefix= kwarg.
 app.include_router(rag_sources.router)
 app.include_router(editor.router)
+app.include_router(custom_rules.router)
 app.include_router(taxonomy.router, prefix="/api", tags=["taxonomy"])
 app.include_router(scraper.router, prefix="/api", tags=["scraper"])
 app.include_router(notification_router, prefix="/api", tags=["notification"])

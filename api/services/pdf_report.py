@@ -58,6 +58,13 @@ def _pos_label(pos: str, is_en: bool) -> str:
     }.get(p, "")
 
 
+def _norm_pasal_key(label: Any) -> str:
+    txt = _SEG_RE.sub("", str(label or "")).strip().lower()
+    txt = re.sub(r"\s*([:\-–—])\s*", r"\1", txt)
+    txt = re.sub(r"\s+", " ", txt)
+    return txt
+
+
 def _render_bullets(items: list[Any], prefix: str, color: str) -> str:
     if not items:
         return ""
@@ -66,12 +73,201 @@ def _render_bullets(items: list[Any], prefix: str, color: str) -> str:
         if isinstance(it, dict):
             poin = _clean_text(it.get("poin") or "")
             alasan = _clean_text(it.get("alasan") or "")
-            line = f"<b>{poin}</b>" + (f" — {alasan}" if alasan else "")
+            line = f"<b>{poin}</b>" + (f": {alasan}" if alasan else "")
         else:
             line = _clean_text(it)
         if line:
-            rows.append(f'<div style="color:{color}; margin-bottom:3pt;">{prefix} {line}</div>')
+            rows.append(f'<div style="color:{color}; margin-bottom:3pt; font-size:8pt;">{prefix} {line}</div>')
     return "".join(rows)
+
+
+def _render_asymmetric_clause_card(
+    r: dict[str, Any],
+    idx: int,
+    playbook_entry: Optional[dict[str, Any]],
+    is_en: bool,
+) -> str:
+    """Render a single clause using the Asymmetric Split brief layout (40% excerpt / 60% stacked analysis)."""
+    raw_status = (r.get("status") or "").upper()
+    st_fg, st_bg = _status_badge_style(raw_status)
+    st_lbl = _status_label(raw_status, is_en)
+    pos_lbl = _pos_label(r.get("posisi_perusahaan", ""), is_en)
+
+    raw_pasal = str(r.get("pasal") or f"Clause {idx}")
+    # Split "PASAL 2: NILAI PEKERJAAN" into pill ("PASAL 2") + heading ("NILAI PEKERJAAN") when possible
+    section_pill = ""
+    heading_title = _clean_text(raw_pasal)
+    m_split = re.match(r"^\s*((?:pasal|article|section|bab|lampiran|schedule)\s+[A-Za-z0-9.\-]+)\s*[:\-–—]\s*(.+)$", raw_pasal, re.IGNORECASE)
+    if m_split:
+        section_pill = _clean_text(m_split.group(1).strip())
+        heading_title = _clean_text(m_split.group(2).strip())
+
+    citation = _clean_text(r.get("pasal_regulasi_terkait") or "")
+    orig_text = _clean_text(r.get("isi_pasal") or "")
+    penjelasan = _clean_text(r.get("penjelasan") or r.get("ai_analysis") or "")
+    redline = _clean_text(r.get("rekomendasi") or r.get("usulan_revisi") or "")
+    advisory = _clean_text(r.get("saran_tindakan") or "")
+
+    # Confidence from primary supporting regulation
+    sup_regs = r.get("supporting_regulations") or []
+    conf_note = ""
+    if sup_regs and isinstance(sup_regs[0], dict):
+        s0 = sup_regs[0]
+        s_ref = _clean_text(f"{s0.get('jenis', '')} {s0.get('nomor', '')}".strip())
+        if not citation and s_ref:
+            citation = s_ref
+        if isinstance(s0.get("confidence_pct"), (int, float)):
+            conf_note = f" ({int(s0['confidence_pct'])}% {'confidence' if is_en else 'keyakinan'})"
+
+    # Top-left right-column card: Regulation status
+    is_reg_bad = raw_status in ("FATAL", "BERESIKO")
+    reg_border = "#dc2626" if raw_status == "FATAL" else ("#d97706" if raw_status == "BERESIKO" else ("#16a34a" if raw_status == "SESUAI" else "#94a3b8"))
+    reg_bg = "#fef2f2" if raw_status == "FATAL" else ("#fffbeb" if raw_status == "BERESIKO" else ("#f0fdf4" if raw_status == "SESUAI" else "#f8fafc"))
+    reg_title_color = "#991b1b" if raw_status == "FATAL" else ("#92400e" if raw_status == "BERESIKO" else ("#166534" if raw_status == "SESUAI" else "#475569"))
+    reg_heading = (
+        ("REGULATION VIOLATED" if is_en else "REGULASI DILANGGAR")
+        if is_reg_bad
+        else (("REGULATION COMPLIANT" if is_en else "REGULASI SESUAI") if raw_status == "SESUAI" else ("REGULATION STATUS" if is_en else "STATUS REGULASI"))
+    )
+    reg_body_parts: list[str] = []
+    if citation:
+        reg_body_parts.append(f"<b>{citation}</b>{conf_note}")
+    if penjelasan:
+        reg_body_parts.append(penjelasan)
+    if not reg_body_parts:
+        reg_body_parts.append("No specific regulation conflict detected." if is_en else "Tidak ada konflik regulasi spesifik.")
+    reg_body_html = " — ".join(reg_body_parts) if len(reg_body_parts) == 2 else "<br/>".join(reg_body_parts)
+
+    # Top-right right-column card: Playbook rule check (dashed border)
+    pb_findings = (playbook_entry or {}).get("rule_findings") or []
+    pb_violated = [f for f in pb_findings if (f.get("status") or "").upper() == "VIOLATED"]
+    legacy_violated = r.get("violated_rules") or []
+
+    if pb_violated:
+        pb_heading = "PLAYBOOK RULE VIOLATED" if is_en else "ATURAN PLAYBOOK DILANGGAR"
+        pb_border = "#dc2626"
+        pb_bg = "#fff5f5"
+        pb_title_color = "#991b1b"
+        pb_lines = []
+        for f in pb_violated[:3]:
+            ft = _clean_text(f.get("rule_title") or "Playbook Rule")
+            fc = _clean_text(f.get("category") or "")
+            fe = _clean_text(f.get("explanation") or "")
+            cat_str = f" ({fc})" if fc else ""
+            pb_lines.append(f"<b>{ft}{cat_str}</b>" + (f" — {fe}" if fe else ""))
+        pb_body_html = "<br/>".join(pb_lines)
+    elif legacy_violated:
+        pb_heading = "PLAYBOOK RULE VIOLATED" if is_en else "ATURAN PLAYBOOK DILANGGAR"
+        pb_border = "#7c3aed"
+        pb_bg = "#f5f3ff"
+        pb_title_color = "#5b21b6"
+        pb_body_html = "<br/>".join(f"• {_clean_text(v)}" for v in legacy_violated[:3])
+    elif pb_findings:
+        pb_heading = "PLAYBOOK CHECK" if is_en else "CEK PLAYBOOK"
+        pb_border = "#16a34a"
+        pb_bg = "#f0fdf4"
+        pb_title_color = "#166534"
+        pb_body_html = (
+            f"Compliant with {len(pb_findings)} Playbook rule(s)."
+            if is_en
+            else f"Mematuhi {len(pb_findings)} aturan Playbook."
+        )
+    else:
+        pb_heading = "PLAYBOOK RULE CHECK" if is_en else "ATURAN PLAYBOOK"
+        pb_border = "#94a3b8"
+        pb_bg = "#f8fafc"
+        pb_title_color = "#475569"
+        pb_body_html = "No Playbook violation flagged." if is_en else "Tidak ada pelanggaran Playbook."
+
+    # Plus for Us / Minus for Us boxes
+    pros_html = _render_bullets(r.get("kelebihan") or [], "•", "#166534")
+    cons_html = _render_bullets(r.get("kekurangan") or [], "•", "#991b1b")
+    plus_empty = '<div style="font-size:8pt; color:#64748b; font-style:italic;">—</div>'
+    minus_empty = '<div style="font-size:8pt; color:#64748b; font-style:italic;">—</div>'
+
+    rec_note_html = ""
+    if redline:
+        rec_note_html = (
+            f'<div style="margin-top:6pt; padding:6pt; background-color:#f0fdf4; border-left:2.5pt solid #16a34a; font-size:7.8pt; color:#14532d;">'
+            f'<b>{"RECOMMENDED REDLINE" if is_en else "REKOMENDASI REVISI"}:</b><br/>{redline}</div>'
+        )
+    elif advisory:
+        rec_note_html = (
+            f'<div style="margin-top:6pt; padding:6pt; background-color:#f8fafc; border-left:2.5pt solid #64748b; font-size:7.8pt; color:#334155;">'
+            f'<b>{"LEGAL ADVISORY" if is_en else "CATATAN TIM HUKUM"}:</b><br/>{advisory}</div>'
+        )
+
+    return (
+        f'<div style="border:1pt solid #cbd5e1; padding:10pt; margin-bottom:12pt; background-color:#ffffff;">'
+        # Top brief header strip
+        f'  <table style="width:100%; border-collapse:collapse; border-bottom:0.75pt solid #e2e8f0; margin-bottom:6pt;">'
+        f'    <tr>'
+        f'      <td style="font-size:7pt; color:#64748b; font-weight:bold; letter-spacing:0.6pt; padding-bottom:4pt;">'
+        f'        {"LEGAL REVIEW BRIEF · CLAUSE ANALYSIS" if is_en else "RINGKASAN TINJAUAN HUKUM · ANALISIS KLAUSUL"}'
+        f'      </td>'
+        f'      <td style="text-align:right; padding-bottom:4pt;">'
+        f'        <span style="background-color:{st_bg}; color:{st_fg}; font-weight:bold; font-size:7.5pt; padding:1.5pt 5pt;">{st_lbl}</span>'
+        + (f' <span style="font-size:7.5pt; color:#475569;">({pos_lbl})</span>' if pos_lbl else "")
+        + f'      </td>'
+        f'    </tr>'
+        f'  </table>'
+        # Clause Title + Section Pill
+        f'  <div style="margin-bottom:7pt;">'
+        f'    <div style="font-size:11.5pt; font-weight:bold; color:#0f172a; margin-bottom:3pt;">{heading_title}</div>'
+        + (
+            f'    <span style="display:inline-block; background-color:#f1f5f9; color:#334155; border:0.75pt solid #cbd5e1; font-size:7.5pt; font-weight:bold; padding:1.5pt 6pt;">{section_pill}</span>'
+            if section_pill
+            else ""
+        )
+        + f'  </div>'
+        # Asymmetric Split: 40% Left (Clause Excerpt) | 60% Right (Violations + Plus + Minus)
+        f'  <table style="width:100%; border-collapse:separate; border-spacing:0;">'
+        f'    <tr>'
+        # LEFT COLUMN (40%)
+        f'      <td style="width:40%; vertical-align:top; padding:8pt; background-color:#f8fafc; border:0.75pt solid #e2e8f0; border-left:3pt solid #334155;">'
+        f'        <div style="font-size:7.5pt; font-weight:bold; color:#475569; letter-spacing:0.5pt; margin-bottom:5pt;">'
+        f'          {"CONTRACT CLAUSE EXCERPT" if is_en else "KUTIPAN KLAUSUL KONTRAK"}'
+        f'        </div>'
+        f'        <div style="font-size:8.2pt; color:#1e293b; line-height:1.45;">&ldquo;{orig_text or "—"}&rdquo;</div>'
+        + rec_note_html
+        + f'      </td>'
+        # Spacer column
+        f'      <td style="width:2%;"></td>'
+        # RIGHT COLUMN (58%)
+        f'      <td style="width:58%; vertical-align:top;">'
+        # Top nested row: Regulation Violated (left) + Playbook Rule Violated (right dashed)
+        f'        <table style="width:100%; border-collapse:separate; border-spacing:0; margin-bottom:6pt;">'
+        f'          <tr>'
+        f'            <td style="width:49%; vertical-align:top; padding:7pt; background-color:{reg_bg}; border:1pt solid {reg_border};">'
+        f'              <div style="font-size:7.5pt; font-weight:bold; color:{reg_title_color}; letter-spacing:0.4pt; margin-bottom:3pt;">{reg_heading}</div>'
+        f'              <div style="font-size:7.8pt; color:#1e293b; line-height:1.38;">{reg_body_html}</div>'
+        f'            </td>'
+        f'            <td style="width:2%;"></td>'
+        f'            <td style="width:49%; vertical-align:top; padding:7pt; background-color:{pb_bg}; border:1pt dashed {pb_border};">'
+        f'              <div style="font-size:7.5pt; font-weight:bold; color:{pb_title_color}; letter-spacing:0.4pt; margin-bottom:3pt;">{pb_heading}</div>'
+        f'              <div style="font-size:7.8pt; color:#1e293b; line-height:1.38;">{pb_body_html}</div>'
+        f'            </td>'
+        f'          </tr>'
+        f'        </table>'
+        # Middle box: Plus for Us (green border)
+        f'        <div style="padding:7pt; background-color:#f0fdf4; border:1pt solid #16a34a; margin-bottom:6pt;">'
+        f'          <div style="font-size:8pt; font-weight:bold; color:#15803d; margin-bottom:3pt;">'
+        f'            + {"Plus for Us" if is_en else "Kelebihan untuk Kita"}'
+        f'          </div>'
+        f'          {pros_html or plus_empty}'
+        f'        </div>'
+        # Bottom box: Minus for Us (red border)
+        f'        <div style="padding:7pt; background-color:#fef2f2; border:1pt solid #dc2626;">'
+        f'          <div style="font-size:8pt; font-weight:bold; color:#b91c1c; margin-bottom:3pt;">'
+        f'            ! {"Minus for Us" if is_en else "Kekurangan untuk Kita"}'
+        f'          </div>'
+        f'          {cons_html or minus_empty}'
+        f'        </div>'
+        f'      </td>'
+        f'    </tr>'
+        f'  </table>'
+        f'</div>'
+    )
 
 
 def build_analysis_report_html(
@@ -79,13 +275,21 @@ def build_analysis_report_html(
     summary: dict[str, Any],
     results: list[dict[str, Any]],
     missing_clauses: Optional[list[dict[str, Any]]] = None,
+    playbook_results: Optional[list[dict[str, Any]]] = None,
     locale: str = "id",
 ) -> str:
-    """Assemble the 3-section Legal Audit Brief HTML for fitz.Story."""
+    """Assemble the Asymmetric Split Legal Audit Brief HTML for fitz.Story."""
     is_en = (locale or "").lower().startswith("en")
     summary = summary or {}
     results = results or []
     missing_clauses = missing_clauses or []
+    playbook_results = playbook_results or []
+
+    playbook_by_pasal: dict[str, dict[str, Any]] = {}
+    for pr in playbook_results:
+        k = _norm_pasal_key(pr.get("pasal"))
+        if k:
+            playbook_by_pasal[k] = pr
 
     fatal_list = [r for r in results if (r.get("status") or "").upper() == "FATAL"]
     risk_list = [r for r in results if (r.get("status") or "").upper() == "BERESIKO"]
@@ -117,55 +321,11 @@ def build_analysis_report_html(
     exp_date = _clean_text(summary.get("tanggal_berakhir") or ("Not Detected" if is_en else "Tidak Terdeteksi"))
     gen_date = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    # Section 1: Action Required (Fatal & At-Risk Clauses)
-    sec1_cards: list[str] = []
-    for idx, r in enumerate(action_list, start=1):
-        st_fg, st_bg = _status_badge_style(r.get("status", ""))
-        st_lbl = _status_label(r.get("status", ""), is_en)
-        pos_lbl = _pos_label(r.get("posisi_perusahaan", ""), is_en)
-        pasal_title = _clean_text(r.get("pasal") or f"Clause {idx}")
-        citation = _clean_text(r.get("pasal_regulasi_terkait") or "")
-        orig_text = _clean_text(r.get("isi_pasal") or "")
-        penjelasan = _clean_text(r.get("penjelasan") or r.get("ai_analysis") or "")
-        redline = _clean_text(r.get("rekomendasi") or r.get("usulan_revisi") or "")
-        pros_html = _render_bullets(r.get("kelebihan") or [], "+", "#065f46")
-        cons_html = _render_bullets(r.get("kekurangan") or [], "−", "#991b1b")
-
-        sup_regs = r.get("supporting_regulations") or []
-        sup_html = ""
-        if sup_regs:
-            s0 = sup_regs[0]
-            s_ref = _clean_text(f"{s0.get('jenis', '')} {s0.get('nomor', '')}".strip())
-            s_txt = _clean_text((s0.get("teks") or "")[:360])
-            if s_ref or s_txt:
-                sup_html = (
-                    f'<div style="margin-top:6pt; padding:6pt; background-color:#f8fafc; border-left:2pt solid #64748b; font-size:8.5pt;">'
-                    f'<b>{"Regulatory Excerpt" if is_en else "Kutipan Regulasi"} ({s_ref}):</b> {s_txt}</div>'
-                )
-
-        sec1_cards.append(
-            f'<div style="border:1pt solid #e2e8f0; padding:10pt; margin-bottom:10pt; background-color:#ffffff;">'
-            f'  <div style="margin-bottom:6pt;">'
-            f'    <span style="background-color:{st_bg}; color:{st_fg}; font-weight:bold; font-size:8.5pt; padding:2pt 6pt;">[{st_lbl}]</span> '
-            f'    <b style="font-size:10.5pt; color:#0f172a;">{pasal_title}</b>'
-            + (f' <span style="font-size:8.5pt; color:#475569;">({pos_lbl})</span>' if pos_lbl else "")
-            + (f'<div style="font-size:8.5pt; color:#1d4ed8; margin-top:2pt;"><b>Ref:</b> {citation}</div>' if citation else "")
-            + f'  </div>'
-            + (f'  <div style="margin-bottom:6pt; font-size:9pt; color:#1e293b;"><b>{"Risk & Legal Finding" if is_en else "Temuan & Analisis Risiko"}:</b><br/>{penjelasan}</div>' if penjelasan else "")
-            + (f'  <div style="margin-bottom:6pt; font-size:8.5pt;">{pros_html}{cons_html}</div>' if (pros_html or cons_html) else "")
-            + f'  <table style="width:100%; border-collapse:collapse; margin-top:4pt;">'
-            f'    <tr>'
-            f'      <td style="width:50%; vertical-align:top; padding:6pt; background-color:#fff1f2; border:1pt solid #fecdd3; font-size:8.5pt;">'
-            f'        <b style="color:#9f1239;">{"CURRENT CLAUSE" if is_en else "TEKS KLAUSUL SAAT INI"}</b><br/><br/>{orig_text or "—"}'
-            f'      </td>'
-            f'      <td style="width:50%; vertical-align:top; padding:6pt; background-color:#ecfdf5; border:1pt solid #a7f3d0; font-size:8.5pt;">'
-            f'        <b style="color:#065f46;">{"RECOMMENDED REDLINE" if is_en else "REKOMENDASI REVISI (REDLINE)"}</b><br/><br/>{redline or "—"}'
-            f'      </td>'
-            f'    </tr>'
-            f'  </table>'
-            + sup_html
-            + f'</div>'
-        )
+    # Section 1: Action Required (Fatal & At-Risk Clauses) — Asymmetric Split cards
+    sec1_cards: list[str] = [
+        _render_asymmetric_clause_card(r, idx, playbook_by_pasal.get(_norm_pasal_key(r.get("pasal"))), is_en)
+        for idx, r in enumerate(action_list, start=1)
+    ]
 
     sec1_html = (
         "".join(sec1_cards)
@@ -195,32 +355,11 @@ def build_analysis_report_html(
         else ""
     )
 
-    # Section 3: Complete Clause Log (Compliant & Unregulated)
-    sec3_rows: list[str] = []
-    for idx, r in enumerate(other_list, start=1):
-        st_fg, st_bg = _status_badge_style(r.get("status", ""))
-        st_lbl = _status_label(r.get("status", ""), is_en)
-        pos_lbl = _pos_label(r.get("posisi_perusahaan", ""), is_en)
-        pasal_title = _clean_text(r.get("pasal") or f"Clause {idx}")
-        orig_text = _clean_text(r.get("isi_pasal") or "")
-        penjelasan = _clean_text(r.get("penjelasan") or "")
-        usulan_komersial = _clean_text(r.get("usulan_revisi") or "")
-        pros_html = _render_bullets(r.get("kelebihan") or [], "+", "#065f46")
-        cons_html = _render_bullets(r.get("kekurangan") or [], "−", "#991b1b")
-
-        sec3_rows.append(
-            f'<div style="border-bottom:1pt solid #e2e8f0; padding:7pt 0;">'
-            f'  <div style="margin-bottom:3pt;">'
-            f'    <span style="background-color:{st_bg}; color:{st_fg}; font-weight:bold; font-size:8pt; padding:1pt 5pt;">[{st_lbl}]</span> '
-            f'    <b style="font-size:9.5pt; color:#0f172a;">{pasal_title}</b>'
-            + (f' <span style="font-size:8pt; color:#475569;">({pos_lbl})</span>' if pos_lbl else "")
-            + f'  </div>'
-            f'  <div style="font-size:8.5pt; color:#334155; margin-bottom:3pt;">{orig_text}</div>'
-            + (f'  <div style="font-size:8pt; color:#475569; margin-bottom:2pt;">{penjelasan}</div>' if penjelasan else "")
-            + (f'  <div style="font-size:8pt;">{pros_html}{cons_html}</div>' if (pros_html or cons_html) else "")
-            + (f'  <div style="font-size:8pt; color:#065f46; margin-top:2pt;"><b>{"Commercial Revision" if is_en else "Usulan Revisi Komersial"}:</b> {usulan_komersial}</div>' if usulan_komersial else "")
-            + f'</div>'
-        )
+    # Section 3: Complete Clause Log (Compliant & Unregulated) — Asymmetric Split cards
+    sec3_rows: list[str] = [
+        _render_asymmetric_clause_card(r, idx, playbook_by_pasal.get(_norm_pasal_key(r.get("pasal"))), is_en)
+        for idx, r in enumerate(other_list, start=1)
+    ]
 
     sec3_num = "3" if gap_cards else "2"
     sec3_html = (
@@ -292,6 +431,7 @@ def generate_analysis_pdf(
     summary: dict[str, Any],
     results: list[dict[str, Any]],
     missing_clauses: Optional[list[dict[str, Any]]] = None,
+    playbook_results: Optional[list[dict[str, Any]]] = None,
     locale: str = "id",
 ) -> bytes:
     """Render the Legal Audit Brief HTML into an A4 multi-page PDF with page numbers."""
@@ -300,6 +440,7 @@ def generate_analysis_pdf(
         summary=summary,
         results=results,
         missing_clauses=missing_clauses,
+        playbook_results=playbook_results,
         locale=locale,
     )
 

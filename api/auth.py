@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel
@@ -55,7 +55,15 @@ def init_db():
             "ALTER TABLE users "
             "ADD COLUMN IF NOT EXISTS display_name TEXT, "
             "ADD COLUMN IF NOT EXISTS avatar_color_index INT NOT NULL DEFAULT 0, "
-            "ADD COLUMN IF NOT EXISTS preferred_governing_lang VARCHAR(8) NOT NULL DEFAULT 'id'"
+            "ADD COLUMN IF NOT EXISTS preferred_governing_lang VARCHAR(8) NOT NULL DEFAULT 'id', "
+            "ADD COLUMN IF NOT EXISTS sso_provider TEXT, "
+            "ADD COLUMN IF NOT EXISTS sso_sub TEXT, "
+            "ADD COLUMN IF NOT EXISTS role_source VARCHAR(16) NOT NULL DEFAULT 'local', "
+            "ADD COLUMN IF NOT EXISTS reviewer_initials VARCHAR(4), "
+            "ADD COLUMN IF NOT EXISTS job_title TEXT, "
+            "ADD COLUMN IF NOT EXISTS department TEXT, "
+            "ADD COLUMN IF NOT EXISTS avatar_data_url TEXT, "
+            "ADD COLUMN IF NOT EXISTS preferences_json JSONB NOT NULL DEFAULT '{}'::jsonb"
         )
     except Exception:
         pass
@@ -482,6 +490,8 @@ def login(user: UserLogin, request: Request):
     """Order matters (policy P2): look up, ALWAYS run one bcrypt verify (against
     a dummy hash for unknown usernames), then decide. That keeps timing and
     responses identical for existing and non-existent usernames."""
+    if os.getenv("LOCAL_LOGIN_ENABLED", "true").strip().lower() not in ("1", "true", "yes", "on"):
+        raise HTTPException(status_code=403, detail="Local password login is disabled. Please sign in with SSO.")
     ip = get_client_ip(request)
     ua = get_user_agent(request)
     attempted = sanitize_username(user.username)
@@ -614,6 +624,11 @@ class ProfileUpdate(BaseModel):
     email: Optional[str] = None
     avatar_color_index: Optional[int] = None
     preferred_governing_lang: Optional[str] = None
+    reviewer_initials: Optional[str] = None
+    job_title: Optional[str] = None
+    department: Optional[str] = None
+    avatar_data_url: Optional[str] = None
+    preferences: Optional[Dict[str, Any]] = None
 
 
 _TOUR_KEY_RE = re.compile(r"^[a-z0-9-]{1,40}\Z")
@@ -682,7 +697,9 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
     uid = current_user["id"]
     user_row = pg_service.query_one(
         "SELECT id, username, display_name, email, role, email_verified, "
-        "avatar_color_index, preferred_governing_lang, created_at "
+        "avatar_color_index, preferred_governing_lang, created_at, "
+        "sso_provider, last_login, reviewer_initials, job_title, department, "
+        "avatar_data_url, preferences_json "
         "FROM users WHERE id = %s",
         (uid,),
     )
@@ -692,6 +709,10 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
     ws_row = pg_service.query_one(
         "SELECT COUNT(DISTINCT COALESCE(notebook_id, id)) AS c "
         "FROM compliance_history WHERE user_id = %s",
+        (uid,),
+    )
+    nb_row = pg_service.query_one(
+        "SELECT COUNT(*) AS c FROM notebooks WHERE user_id = %s",
         (uid,),
     )
     analyzed_row = pg_service.query_one(
@@ -722,6 +743,9 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
     )
 
     created_at = user_row.get("created_at")
+    last_login_at = user_row.get("last_login")
+    prefs = user_row.get("preferences_json") if isinstance(user_row.get("preferences_json"), dict) else {}
+    ws_count = max(int((ws_row or {}).get("c") or 0), int((nb_row or {}).get("c") or 0))
     return {
         "user": {
             "id": user_row["id"],
@@ -732,10 +756,17 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
             "email_verified": bool(user_row.get("email_verified")),
             "avatar_color_index": int(user_row.get("avatar_color_index") or 0),
             "preferred_governing_lang": user_row.get("preferred_governing_lang") or "id",
+            "reviewer_initials": user_row.get("reviewer_initials") or "",
+            "job_title": user_row.get("job_title") or "",
+            "department": user_row.get("department") or "",
+            "avatar_data_url": user_row.get("avatar_data_url") or "",
+            "sso_provider": user_row.get("sso_provider") or "",
+            "last_login_at": last_login_at.isoformat() if hasattr(last_login_at, "isoformat") else last_login_at,
             "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+            "preferences": prefs,
         },
         "stats": {
-            "workspaces_count": int((ws_row or {}).get("c") or 0),
+            "workspaces_count": ws_count,
             "contracts_analyzed_count": int((analyzed_row or {}).get("c") or 0),
             "collaborations_count": int((collab_row or {}).get("c") or 0),
         },
@@ -766,7 +797,8 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
 def update_profile(data: ProfileUpdate, request: Request, current_user: dict = Depends(get_current_user)):
     uid = current_user["id"]
     existing = pg_service.query_one(
-        "SELECT username, display_name, email, email_verified, avatar_color_index, preferred_governing_lang "
+        "SELECT username, display_name, email, email_verified, avatar_color_index, "
+        "preferred_governing_lang, preferences_json "
         "FROM users WHERE id = %s",
         (uid,),
     )
@@ -804,24 +836,52 @@ def update_profile(data: ProfileUpdate, request: Request, current_user: dict = D
 
     if data.preferred_governing_lang is not None:
         lang = data.preferred_governing_lang.strip().lower()
-        if lang not in ("id", "en"):
-            raise HTTPException(status_code=400, detail="preferred_governing_lang must be 'id' or 'en'")
+        if lang not in ("id", "en", "auto"):
+            raise HTTPException(status_code=400, detail="preferred_governing_lang must be 'id', 'en', or 'auto'")
         sets.append("preferred_governing_lang = %s")
         params.append(lang)
 
+    if data.reviewer_initials is not None:
+        cleaned_init = re.sub(r"[^A-Za-z0-9]", "", data.reviewer_initials.strip().upper())[:3]
+        sets.append("reviewer_initials = %s")
+        params.append(cleaned_init or None)
+
+    if data.job_title is not None:
+        sets.append("job_title = %s")
+        params.append(data.job_title.strip()[:100] or None)
+
+    if data.department is not None:
+        sets.append("department = %s")
+        params.append(data.department.strip()[:100] or None)
+
+    if data.avatar_data_url is not None:
+        val = data.avatar_data_url.strip()
+        if val and (not val.startswith("data:image/") or len(val) > 3_000_000):
+            raise HTTPException(status_code=400, detail="Invalid avatar image data")
+        sets.append("avatar_data_url = %s")
+        params.append(val or None)
+
+    if data.preferences is not None:
+        cur_prefs = existing.get("preferences_json") if isinstance(existing.get("preferences_json"), dict) else {}
+        merged = {**cur_prefs, **data.preferences}
+        sets.append("preferences_json = %s::jsonb")
+        params.append(json.dumps(merged))
+
+    _ret_cols = (
+        "id, username, display_name, email, role, email_verified, "
+        "avatar_color_index, preferred_governing_lang, created_at, "
+        "sso_provider, last_login, reviewer_initials, job_title, department, "
+        "avatar_data_url, preferences_json"
+    )
     if sets:
         params.append(uid)
         updated = pg_service.execute_returning(
-            f"UPDATE users SET {', '.join(sets)} WHERE id = %s "
-            "RETURNING id, username, display_name, email, role, email_verified, "
-            "avatar_color_index, preferred_governing_lang, created_at",
+            f"UPDATE users SET {', '.join(sets)} WHERE id = %s RETURNING {_ret_cols}",
             tuple(params),
         )[0]
     else:
         updated = pg_service.query_one(
-            "SELECT id, username, display_name, email, role, email_verified, "
-            "avatar_color_index, preferred_governing_lang, created_at "
-            "FROM users WHERE id = %s",
+            f"SELECT {_ret_cols} FROM users WHERE id = %s",
             (uid,),
         )
 
@@ -835,6 +895,8 @@ def update_profile(data: ProfileUpdate, request: Request, current_user: dict = D
               f'ip={get_client_ip(request)} ua="{get_user_agent(request)}"')
 
     created_at = updated.get("created_at")
+    last_login_at = updated.get("last_login")
+    prefs = updated.get("preferences_json") if isinstance(updated.get("preferences_json"), dict) else {}
     return {
         "user": {
             "id": updated["id"],
@@ -845,8 +907,54 @@ def update_profile(data: ProfileUpdate, request: Request, current_user: dict = D
             "email_verified": bool(updated.get("email_verified")),
             "avatar_color_index": int(updated.get("avatar_color_index") or 0),
             "preferred_governing_lang": updated.get("preferred_governing_lang") or "id",
+            "reviewer_initials": updated.get("reviewer_initials") or "",
+            "job_title": updated.get("job_title") or "",
+            "department": updated.get("department") or "",
+            "avatar_data_url": updated.get("avatar_data_url") or "",
+            "sso_provider": updated.get("sso_provider") or "",
+            "last_login_at": last_login_at.isoformat() if hasattr(last_login_at, "isoformat") else last_login_at,
             "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+            "preferences": prefs,
         }
+    }
+
+
+@router.get("/account-activity")
+def get_account_activity(request: Request, limit: int = 5, offset: int = 0, current_user: dict = Depends(get_current_user)):
+    uid = current_user["id"]
+    limit = max(1, min(limit, 50))
+    offset = max(0, offset)
+    rows = pg_service.query(
+        "SELECT id, action_type, resource_id, details, created_at "
+        "FROM audit_logs WHERE user_id = %s "
+        "ORDER BY created_at DESC LIMIT %s OFFSET %s",
+        (uid, limit + 1, offset),
+    ) or []
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    user_row = pg_service.query_one(
+        "SELECT sso_provider, last_login FROM users WHERE id = %s",
+        (uid,),
+    ) or {}
+    last_login = user_row.get("last_login")
+    return {
+        "activities": [
+            {
+                "id": str(r.get("id") or idx),
+                "action_type": r.get("action_type") or "",
+                "resource_id": r.get("resource_id") or "",
+                "details": r.get("details") or "",
+                "created_at": r["created_at"].isoformat() if hasattr(r.get("created_at"), "isoformat") else r.get("created_at"),
+            }
+            for idx, r in enumerate(rows)
+        ],
+        "has_more": has_more,
+        "current_session": {
+            "ip": get_client_ip(request),
+            "user_agent": get_user_agent(request),
+            "sso_provider": user_row.get("sso_provider") or "",
+            "last_login_at": last_login.isoformat() if hasattr(last_login, "isoformat") else last_login,
+        },
     }
 
 

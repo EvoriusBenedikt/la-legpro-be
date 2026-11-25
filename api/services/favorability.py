@@ -30,6 +30,7 @@ SWEEP_CHARS = 600
 
 POSISI = ("MENGUNTUNGKAN", "NETRAL", "MERUGIKAN")
 DASAR = ("hukum", "komersial")
+TINDAKAN = ("PERTAHANKAN", "TINJAU_REVISI", "PERTIMBANGKAN_HAPUS")
 
 # Fixed role set (agreed 2026-11-11): the upload modal offers exactly these, so
 # the summary chip and the draft-comparison copy stay consistent. Anything else
@@ -102,12 +103,36 @@ def normalize_bullets(raw, limit: int = MAX_BULLETS) -> list[dict]:
     return out
 
 
+def normalize_tindakan(raw) -> str | None:
+    value = str(raw or "").strip().upper().replace(" ", "_").replace("-", "_")
+    if value in TINDAKAN:
+        return value
+    if "HAPUS" in value or "REMOVE" in value or "DELETE" in value:
+        return "PERTIMBANGKAN_HAPUS"
+    if "REVISI" in value or "TINJAU" in value or "NEGOSIA" in value or "REVISE" in value:
+        return "TINJAU_REVISI"
+    if "PERTAHANKAN" in value or "KEEP" in value:
+        return "PERTAHANKAN"
+    return None
+
+
 def apply_position(result: dict, ans: dict) -> dict:
-    """Merge the model's position fields into a clause result dict."""
+    """Merge the model's position and advisory fields into a clause result dict."""
     result["kelebihan"] = normalize_bullets(ans.get("kelebihan"))
     result["kekurangan"] = normalize_bullets(ans.get("kekurangan"))
     result["posisi_perusahaan"] = normalize_position(ans.get("posisi_perusahaan"))
     result["catatan_posisi"] = str(ans.get("catatan_posisi") or "").strip()[:400]
+    tindakan = normalize_tindakan(ans.get("tindakan_disarankan"))
+    if not tindakan and (
+        result.get("status") == "TIDAK DIATUR"
+        or (result.get("status") == "SESUAI" and result["posisi_perusahaan"] == "MERUGIKAN")
+    ):
+        tindakan = "TINJAU_REVISI" if result["posisi_perusahaan"] == "MERUGIKAN" else "PERTAHANKAN"
+    if tindakan:
+        result["tindakan_disarankan"] = tindakan
+    saran = str(ans.get("saran_tindakan") or "").strip()[:500]
+    if saran:
+        result["saran_tindakan"] = saran
     return result
 
 
@@ -119,32 +144,49 @@ def position_prompt_block(pihak_kita: str, peran_kita: str | None) -> str:
         f"bagi {pihak_kita}{peran} — bukan bagi pihak lain. "
         f"Tulis maksimal {MAX_BULLETS} kelebihan dan {MAX_BULLETS} kekurangan yang material. "
         'Isi "dasar" dengan "hukum" bila klaim didukung pasal regulasi di atas, '
-        'selain itu "komersial".\n\n'
+        'selain itu "komersial". '
+        'Jika status TIDAK DIATUR, atau jika status SESUAI tetapi posisi_perusahaan MERUGIKAN, isi juga "tindakan_disarankan" '
+        '("PERTAHANKAN" | "TINJAU_REVISI" | "PERTIMBANGKAN_HAPUS") dan "saran_tindakan" '
+        '(1-2 kalimat saran bebas yang ringkas agar tim legal dapat mempertimbangkannya).\n\n'
     )
 
 
-def build_sweep_prompt(clauses: list[dict], doc_type: str, pihak_kita: str,
-                       peran_kita: str | None) -> str:
+def build_sweep_prompt(
+    clauses: list[dict],
+    doc_type: str,
+    pihak_kita: str,
+    peran_kita: str | None,
+    doc_outline: str = "",
+    rules_block: str = "",
+) -> str:
     peran = f" ({peran_kita})" if peran_kita else ""
     blocks = []
     for c in clauses:
         body = str(c.get("isi_pasal") or "")[:SWEEP_CHARS]
         blocks.append(f'[{c.get("pasal", "Pasal")}]\n{body}')
     joined = "\n\n".join(blocks)
+    outline_section = f"STRUKTUR KESELURUHAN DOKUMEN:\n{doc_outline}\n\n" if doc_outline else ""
+    rules_section = (
+        f"ATURAN INTERNAL / PLAYBOOK TIM LEGAL:\n{rules_block}\n\n"
+        if rules_block else ""
+    )
     return (
         "Anda adalah penasihat kontrak komersial senior Indonesia. "
-        "Tugas Anda HANYA menilai posisi komersial klausul bagi satu pihak, "
-        "bukan menilai kepatuhan regulasi.\n\n"
+        "Tugas Anda menilai posisi komersial dan memberikan saran tindakan untuk tim legal "
+        "terhadap klausul-klausul yang tidak diatur regulasi khusus (TIDAK DIATUR).\n\n"
         f"KONTEKS:\n- Jenis dokumen: {doc_type}\n"
         f"- Pihak yang kami wakili: {pihak_kita}{peran}\n\n"
+        f"{outline_section}"
+        f"{rules_section}"
         f"KLAUSUL:\n{joined}\n\n"
-        "Untuk SETIAP klausul di atas, tentukan apakah klausul itu menguntungkan "
-        "atau merugikan pihak yang kami wakili, serta jelaskan secara singkat mengapa "
-        "klausul ini berstatus TIDAK DIATUR regulasi khusus (mis. sekadar definisi, "
-        "ketentuan administratif/teknis standar, atau kebebasan berkontrak yang tidak menimbulkan risiko hukum). "
-        "Maksimal "
-        f"{MAX_BULLETS} kelebihan dan {MAX_BULLETS} kekurangan per klausul, "
-        "hanya yang material. Alasan harus konkret dan singkat (maksimal 1 kalimat).\n\n"
+        "Untuk SETIAP klausul di atas:\n"
+        "1. Nilai posisi komersialnya bagi pihak yang kami wakili (MENGUNTUNGKAN / NETRAL / MERUGIKAN).\n"
+        "2. Pertimbangkan konsistensi lintas klausul (apakah tumpang tindih, kontradiktif, atau merujuk hal yang tidak jelas), "
+        "kelaziman jenis kontrak ini, kejelasan operasional, serta ATURAN INTERNAL / PLAYBOOK TIM LEGAL di atas.\n"
+        "3. Berikan rekomendasi lembut (`tindakan_disarankan`): PERTAHANKAN (aman dipertahankan), "
+        "TINJAU_REVISI (perlu ditinjau/direvisi oleh tim legal), atau PERTIMBANGKAN_HAPUS (berpotensi merugikan/redundan, pertimbangkan dihapus), "
+        "disertai `saran_tindakan` (1-2 kalimat saran bebas yang ringkas agar tim legal tetap memegang keputusan akhir).\n"
+        f"Maksimal {MAX_BULLETS} kelebihan dan {MAX_BULLETS} kekurangan per klausul, hanya yang material.\n\n"
         "Kembalikan HANYA JSON berikut (tanpa markdown, tanpa teks lain):\n"
         '{\n'
         '  "posisi": [\n'
@@ -154,7 +196,9 @@ def build_sweep_prompt(clauses: list[dict], doc_type: str, pihak_kita: str,
         '      "posisi_perusahaan": "MENGUNTUNGKAN" | "NETRAL" | "MERUGIKAN",\n'
         '      "kelebihan": [{"poin": "...", "alasan": "...", "dasar": "hukum|komersial"}],\n'
         '      "kekurangan": [{"poin": "...", "alasan": "...", "dasar": "hukum|komersial"}],\n'
-        '      "catatan_posisi": "satu kalimat"\n'
+        '      "catatan_posisi": "satu kalimat",\n'
+        '      "tindakan_disarankan": "PERTAHANKAN" | "TINJAU_REVISI" | "PERTIMBANGKAN_HAPUS",\n'
+        '      "saran_tindakan": "1-2 kalimat saran pertimbangan untuk tim legal"\n'
         '    }\n'
         '  ]\n'
         '}'
@@ -168,6 +212,7 @@ def label_key(label) -> str:
     importing the RAG stack (which loads the embedder) into this module.
     """
     text = re.sub(r"\s+", " ", str(label or "").strip().lower())
+    text = re.sub(r"\s*([:\-–—])\s*", r"\1", text)
     m = re.match(r"^(?:pasal|pasa[il1]|article)[,\s]+([0-9a-z]+)", text)
     if m:
         num = m.group(1).upper()
@@ -184,18 +229,33 @@ def _merge_batch(batch: list[dict], rows: list) -> int:
         pending.setdefault(label_key(clause.get("pasal")), []).append(clause)
 
     filled = 0
+    matched_ids: set[int] = set()
+    unmatched_rows: list[dict] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         bucket = pending.get(label_key(row.get("pasal")))
         if not bucket:
+            unmatched_rows.append(row)
             continue
         target = bucket.pop(0)
+        matched_ids.add(id(target))
         apply_position(target, row)
         why_unreg = str(row.get("alasan_tidak_diatur") or "").strip()
         if why_unreg and target.get("status") == "TIDAK DIATUR":
             target["penjelasan"] = why_unreg
         filled += 1
+
+    # Positional fallback if the LLM slightly altered a non-Pasal heading (e.g. "LAMPIRAN 3 : TIMELINE")
+    remaining_targets = [c for c in batch if id(c) not in matched_ids]
+    if unmatched_rows and len(unmatched_rows) == len(remaining_targets):
+        for target, row in zip(remaining_targets, unmatched_rows):
+            apply_position(target, row)
+            why_unreg = str(row.get("alasan_tidak_diatur") or "").strip()
+            if why_unreg and target.get("status") == "TIDAK DIATUR":
+                target["penjelasan"] = why_unreg
+            filled += 1
+
     return filled
 
 
@@ -211,14 +271,26 @@ def sweep(results: list[dict], doc_type: str, pihak_kita: str,
     """
     todo = [r for r in results
             if r.get("status") == "TIDAK DIATUR"
-            and r.get("posisi_perusahaan") == "NETRAL"
-            and not r.get("kelebihan")
-            and not r.get("kekurangan")
-            and not r.get("catatan_posisi")]
+            and not r.get("saran_tindakan")]
     if not todo:
         return 0
 
     caller = call or call_llm
+    doc_outline = "; ".join(
+        str(r.get("pasal") or "").strip()
+        for r in results[:60]
+        if str(r.get("pasal") or "").strip()
+    )
+    rules_block = ""
+    try:
+        from services import custom_rules as _custom_rules
+        eff_rules = _custom_rules.get_effective_rules()
+        if eff_rules:
+            selected = _custom_rules.select_relevant_rules(eff_rules, clause_text=doc_outline)
+            rules_block = _custom_rules.format_rules_for_prompt(selected, include_fallback=False)
+    except Exception:
+        rules_block = ""
+
     batches = [
         todo[start:start + SWEEP_BATCH]
         for start in range(0, len(todo), SWEEP_BATCH)
@@ -228,7 +300,10 @@ def sweep(results: list[dict], doc_type: str, pihak_kita: str,
         try:
             raw = caller(
                 [{"role": "user",
-                  "content": build_sweep_prompt(batch, doc_type, pihak_kita, peran_kita)}],
+                  "content": build_sweep_prompt(
+                      batch, doc_type, pihak_kita, peran_kita,
+                      doc_outline=doc_outline, rules_block=rules_block,
+                  )}],
                 temperature=0.1,
                 timeout=90,
             )

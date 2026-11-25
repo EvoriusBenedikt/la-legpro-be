@@ -400,7 +400,7 @@ def _rerank_candidate_regulations(
     min_score: Optional[float] = None,
     max_keep: int = 5,
 ) -> list[dict]:
-    """Filter/rank borderline regulation candidates (0.28 <= dist < COSINE_THRESHOLD)
+    """Filter/rank borderline regulation candidates (0.20 <= dist < COSINE_THRESHOLD)
     using the local CrossEncoder reranker instead of a per-clause LLM call.
 
     Falls back to distance-sorted top-3 candidates if the reranker is unavailable.
@@ -408,7 +408,7 @@ def _rerank_candidate_regulations(
     if not candidates:
         return []
     if min_score is None:
-        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "-2.0"))
+        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "0.0"))
     try:
         from services.rag_service import get_reranker
         reranker = get_reranker()
@@ -419,7 +419,13 @@ def _rerank_candidate_regulations(
             key=lambda item: float(item[1]),
             reverse=True,
         )
-        kept = [c for c, score in scored if float(score) >= min_score][:max_keep]
+        kept = []
+        for c, score in scored:
+            if float(score) >= min_score:
+                c["rerank_score"] = float(score)
+                kept.append(c)
+                if len(kept) >= max_keep:
+                    break
         return kept
     except Exception as e:
         print(f"  [Reranker] Falling back to cosine order: {e}")
@@ -517,14 +523,30 @@ def _fetch_clause_candidates(
                 "reg_name": f"{row['jenis'] or 'Aturan'} Nomor {row['nomor'] or 'N/A'}",
             })
 
-    auto_keep = [cand for cand in within_thresh if float(cand["row"]["dist"]) < 0.28]
-    need_check = [cand for cand in within_thresh if float(cand["row"]["dist"]) >= 0.28]
+    auto_keep = [cand for cand in within_thresh if float(cand["row"]["dist"]) < 0.20]
+    need_check = [cand for cand in within_thresh if float(cand["row"]["dist"]) >= 0.20]
     return {
         "pasal_label": pasal_label,
         "desc": desc,
         "auto_keep": auto_keep,
         "need_check": need_check,
     }
+
+
+def _compute_reg_confidence(row: dict, rerank_score: Optional[float] = None) -> tuple[int, int]:
+    """Return (confidence_pct, similarity_pct) in 0..100 for a matched regulation."""
+    import math
+    dist = float(row.get("dist", 0.35))
+    sim = max(0.0, min(1.0, 1.0 - dist))
+    sim_pct = int(round(sim * 100))
+    if rerank_score is not None:
+        try:
+            rr_prob = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, float(rerank_score)))))
+            conf_pct = int(round(((sim + rr_prob) / 2.0) * 100))
+            return max(0, min(100, conf_pct)), sim_pct
+        except Exception:
+            pass
+    return sim_pct, sim_pct
 
 
 def _finalize_clause_context(
@@ -541,6 +563,8 @@ def _finalize_clause_context(
         legal_status = row.get("legal_status") or "berlaku"
         amended_by = amendment_map.get(reg_id, []) if reg_id is not None else []
         lv_at = row.get("last_verified_at")
+        rr_score = cand.get("rerank_score")
+        conf_pct, sim_pct = _compute_reg_confidence(row, rr_score)
         supporting_regulations.append({
             "regulation_id": reg_id,
             "jenis": row['jenis'] or 'Aturan',
@@ -552,6 +576,9 @@ def _finalize_clause_context(
             "last_verified_at": lv_at.isoformat() if hasattr(lv_at, "isoformat") else lv_at,
             "detail_url": row.get("detail_url"),
             "amended_by": amended_by,
+            "confidence_pct": conf_pct,
+            "similarity_pct": sim_pct,
+            "rerank_score": round(float(rr_score), 2) if rr_score is not None else None,
         })
         amend_note = ""
         if amended_by:
@@ -589,7 +616,7 @@ def _batch_retrieve_clause_contexts(
         return []
 
     if min_score is None:
-        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "-2.0"))
+        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "0.0"))
 
     def _fetch_worker(args):
         idx, (c, vec) = args
@@ -643,7 +670,13 @@ def _batch_retrieve_clause_contexts(
                 key=lambda item: float(item[1]),
                 reverse=True,
             )
-            kept_checked = [c for c, score in scored if float(score) >= min_score][:max_keep]
+            kept_checked = []
+            for c, score in scored:
+                if float(score) >= min_score:
+                    c["rerank_score"] = float(score)
+                    kept_checked.append(c)
+                    if len(kept_checked) >= max_keep:
+                        break
         else:
             kept_checked = sorted(need_check, key=lambda c: float(c["row"]["dist"]))[:3]
 
@@ -770,10 +803,10 @@ def _retrieve_clause_context(
                     "reg_name": f"{row['jenis'] or 'Aturan'} Nomor {row['nomor'] or 'N/A'}",
                 })
         if within_thresh:
-            # High-confidence matches (< 0.28) are kept directly; borderline
-            # matches (0.28..0.45) are scored by the CrossEncoder reranker.
-            need_check = [cand for cand in within_thresh if float(cand["row"]["dist"]) >= 0.28]
-            auto_keep = [cand for cand in within_thresh if float(cand["row"]["dist"]) < 0.28]
+            # High-confidence matches (< 0.20) are kept directly; borderline
+            # matches (0.20..COSINE_THRESHOLD) are scored by the CrossEncoder reranker.
+            need_check = [cand for cand in within_thresh if float(cand["row"]["dist"]) >= 0.20]
+            auto_keep = [cand for cand in within_thresh if float(cand["row"]["dist"]) < 0.20]
             kept_checked = _rerank_candidate_regulations(desc, need_check) if need_check else []
 
             matched_reg_ids = [
@@ -792,6 +825,8 @@ def _retrieve_clause_context(
                 legal_status = row.get("legal_status") or "berlaku"
                 amended_by = amendment_map.get(reg_id, []) if reg_id is not None else []
                 lv_at = row.get("last_verified_at")
+                rr_score = cand.get("rerank_score")
+                conf_pct, sim_pct = _compute_reg_confidence(row, rr_score)
                 supporting_regulations.append({
                     "regulation_id": reg_id,
                     "jenis": row['jenis'] or 'Aturan',
@@ -803,6 +838,9 @@ def _retrieve_clause_context(
                     "last_verified_at": lv_at.isoformat() if hasattr(lv_at, "isoformat") else lv_at,
                     "detail_url": row.get("detail_url"),
                     "amended_by": amended_by,
+                    "confidence_pct": conf_pct,
+                    "similarity_pct": sim_pct,
+                    "rerank_score": round(float(rr_score), 2) if rr_score is not None else None,
                 })
                 amend_note = ""
                 if amended_by:
@@ -844,6 +882,41 @@ def _build_clause_result(ctx: dict, ans: dict) -> dict:
     else:
         status_final = "BERESIKO"
 
+    raw_sources = ans.get("violation_sources")
+    violation_sources: list[str] = []
+    if isinstance(raw_sources, list):
+        for s in raw_sources:
+            sl = str(s).strip().lower()
+            if sl in ("internal_policy", "external_regulation") and sl not in violation_sources:
+                violation_sources.append(sl)
+    if not violation_sources and status_final in ("FATAL", "BERESIKO"):
+        violation_sources = ["external_regulation"]
+
+    raw_violated_rules = ans.get("violated_rules")
+    violated_rules = (
+        [str(r).strip() for r in raw_violated_rules if str(r).strip()]
+        if isinstance(raw_violated_rules, list)
+        else []
+    )
+    if violated_rules and "internal_policy" not in violation_sources:
+        violation_sources.append("internal_policy")
+
+    violated_rule_categories: list[str] = []
+    matched_rules_ctx = ctx.get("matched_custom_rules") or []
+    if "internal_policy" in violation_sources and matched_rules_ctx:
+        vr_lower = [v.lower() for v in violated_rules]
+        for r in matched_rules_ctx:
+            r_title = (r.get("title") or "").strip().lower()
+            r_cat = (r.get("category") or "General").strip()
+            if vr_lower and r_title and any(r_title in v or v in r_title for v in vr_lower):
+                if r_cat not in violated_rule_categories:
+                    violated_rule_categories.append(r_cat)
+        if not violated_rule_categories:
+            for r in matched_rules_ctx:
+                r_cat = (r.get("category") or "General").strip()
+                if r_cat not in violated_rule_categories:
+                    violated_rule_categories.append(r_cat)
+
     return favorability.apply_position({
         "pasal": ctx["pasal_label"],
         "isi_pasal": ctx["desc"],
@@ -853,6 +926,9 @@ def _build_clause_result(ctx: dict, ans: dict) -> dict:
         "rekomendasi": ans.get("rekomendasi", ""),
         "ai_analysis": ans.get("ai_analysis", ""),
         "supporting_regulations": ctx["supporting_regulations"],
+        "violation_sources": violation_sources,
+        "violated_rules": violated_rules,
+        "violated_rule_categories": violated_rule_categories,
     }, ans)
 
 
@@ -872,7 +948,23 @@ def _verify_single_clause(
     supporting_regulations = ctx["supporting_regulations"]
     relevant_refs = ctx["relevant_refs"]
 
-    if not relevant_refs:
+    from services import custom_rules as _custom_rules
+    try:
+        if ctx.get("matched_custom_rules") is not None:
+            _selected_rules = ctx["matched_custom_rules"]
+        else:
+            _all_rules = _custom_rules.get_effective_rules(
+                workspace_id=ctx.get("workspace_id"),
+                report_id=ctx.get("report_id"),
+            )
+            _selected_rules = _custom_rules.select_relevant_rules(
+                _all_rules, clause_text=desc, category_hint=pasal_label
+            )
+        _rules_block = _custom_rules.format_rules_for_prompt(_selected_rules, include_fallback=True)
+    except Exception:
+        _rules_block = ""
+
+    if not relevant_refs and not _rules_block:
         return _unregulated_clause_result(ctx)
 
     combined_regs = "\n\n".join(relevant_refs)
@@ -890,8 +982,14 @@ def _verify_single_clause(
         f"KLAUSUL YANG DIANALISIS ({pasal_label}):\n{desc}\n\n"
 
         f"REGULASI YANG BERLAKU:\n{combined_regs}\n\n"
-
-        "INSTRUKSI ANALISIS (ikuti urutan ini):\n"
+        + (
+            f"ATURAN INTERNAL / PLAYBOOK TIM LEGAL:\n{_rules_block}\n\n"
+            "CATATAN ATURAN INTERNAL: Periksa klausul ini juga terhadap ATURAN INTERNAL / PLAYBOOK TIM LEGAL di atas. "
+            "Jika melanggar aturan internal berstatus FATAL, naikkan status klausul menjadi FATAL. "
+            "Jika terdapat Preferred Fallback Wording, jadikan acuan utama untuk rekomendasi perbaikan.\n\n"
+            if _rules_block else ""
+        )
+        + "INSTRUKSI ANALISIS (ikuti urutan ini):\n"
         "1. Identifikasi: Apa topik hukum utama klausul ini? (pembayaran, kerahasiaan, PHK, dll)\n"
         "2. Kesesuaian: Apakah klausul ini SECARA EKSPLISIT diatur, dilarang, atau diwajibkan oleh satu atau lebih regulasi / dokumen internal di atas?\n"
         "   Jika melanggar atau terkait dengan LEBIH DARI SATU regulasi atau dokumen internal, sebutkan SEMUANYA secara eksplisit (pisahkan dengan '; ').\n"
@@ -906,6 +1004,8 @@ def _verify_single_clause(
         "Kembalikan HANYA JSON berikut (tanpa markdown, tanpa teks lain):\n"
         '{\n'
         '  "status": "SESUAI" | "BERESIKO" | "FATAL",\n'
+        '  "violation_sources": ["external_regulation" dan/atau "internal_policy" — kosongkan [] jika SESUAI],\n'
+        '  "violated_rules": ["judul aturan internal yang dilanggar jika ada, atau []"],\n'
         '  "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
         '  "penjelasan": "penjelasan spesifik 1-2 kalimat merujuk regulasi",\n'
         '  "rekomendasi": "saran perbaikan konkret (kosongkan jika SESUAI)",\n'
@@ -913,7 +1013,9 @@ def _verify_single_clause(
         '  "kelebihan": [{"poin": "...", "alasan": "...", "dasar": "hukum"}],\n'
         '  "kekurangan": [{"poin": "...", "alasan": "...", "dasar": "komersial"}],\n'
         '  "posisi_perusahaan": "MENGUNTUNGKAN" | "NETRAL" | "MERUGIKAN",\n'
-        '  "catatan_posisi": "satu kalimat"\n'
+        '  "catatan_posisi": "satu kalimat",\n'
+        '  "tindakan_disarankan": "PERTAHANKAN" | "TINJAU_REVISI" | "PERTIMBANGKAN_HAPUS (isi jika status TIDAK DIATUR, atau jika SESUAI & MERUGIKAN)",\n'
+        '  "saran_tindakan": "1-2 kalimat saran pertimbangan untuk tim legal (isi jika status TIDAK DIATUR, atau jika SESUAI & MERUGIKAN)"\n'
         '}'
     )
 
@@ -970,13 +1072,19 @@ def verify_clauses_batch(
             )
         ]
 
+    from services import custom_rules as _custom_rules
+
     clause_blocks = []
     for idx, ctx in enumerate(batch_contexts):
         combined_regs = "\n\n".join(ctx["relevant_refs"])
+        item_rules = ctx.get("matched_custom_rules") or []
+        rules_block = _custom_rules.format_rules_for_prompt(item_rules, include_fallback=True)
+        rules_section = f"\n\nATURAN INTERNAL / PLAYBOOK ITEM {idx} (WAJIB DIPATUHI):\n{rules_block}" if rules_block else ""
+        regs_section = f"REGULASI TERKAIT ITEM {idx}:\n{combined_regs}" if combined_regs else f"REGULASI TERKAIT ITEM {idx}: (Tidak ada regulasi eksternal langsung)"
         clause_blocks.append(
             f"=== ITEM {idx} ({ctx['pasal_label']}) ===\n"
             f"KLAUSUL:\n{ctx['desc']}\n\n"
-            f"REGULASI TERKAIT ITEM {idx}:\n{combined_regs}"
+            f"{regs_section}{rules_section}"
         )
 
     items_text = "\n\n".join(clause_blocks)
@@ -1011,6 +1119,8 @@ def verify_clauses_batch(
         '    {\n'
         '      "id": 0,\n'
         '      "status": "SESUAI" | "BERESIKO" | "FATAL",\n'
+        '      "violation_sources": ["external_regulation" dan/atau "internal_policy" — kosongkan [] jika SESUAI],\n'
+        '      "violated_rules": ["judul aturan internal/playbook yang dilanggar, kosongkan [] jika tidak ada"],\n'
         '      "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
         '      "penjelasan": "penjelasan spesifik 1-2 kalimat merujuk regulasi",\n'
         '      "rekomendasi": "saran perbaikan konkret (kosongkan jika SESUAI)",\n'
@@ -1574,6 +1684,8 @@ def _run_analyze_pass(
     current_user: dict,
     progress_cb: Callable[[str, int, str, str], None] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    workspace_id: str | None = None,
+    playbook_categories: list[str] | None = None,
 ) -> dict:
     """Run Pass 2 (RAG + verification), Pass 3 (favorability), Pass 3B (gaps), and Pass 4 (summary)."""
     from services.rag_service import get_user_exclusions
@@ -1630,7 +1742,7 @@ def _run_analyze_pass(
     f3b = gap_pool.submit(_run_pass3b)
 
     try:
-        COSINE_THRESHOLD = 0.45
+        COSINE_THRESHOLD = 0.35  # 65% cosine similarity; <0.20 auto-keep, 0.20..0.35 CrossEncoder reranked (min_score=0.0)
         uid = str(current_user["id"])
         excluded = get_user_exclusions(current_user["id"])
         rid = report_id if report_id else None
@@ -1657,18 +1769,50 @@ def _run_analyze_pass(
             uid, excluded, rid, contract_categories=contract_categories,
         )
 
+        from services import custom_rules as _custom_rules
+        try:
+            _eff_rules = _custom_rules.get_effective_rules(
+                workspace_id=workspace_id,
+                report_id=rid,
+            )
+            _eff_rules = _custom_rules.filter_rules_by_categories(_eff_rules, playbook_categories)
+            _routed_cats_map = _custom_rules.route_clauses_to_categories(clauses_to_check, _eff_rules) if _eff_rules else {}
+        except Exception as _re:
+            print(f"[Compliance] Custom rules routing skipped: {_re}")
+            _eff_rules = []
+            _routed_cats_map = {}
+
+        # Part 1 (Regulatory Compliance) compares clauses strictly against Internal & External Regulations.
+        # Part 2 (Legal Playbook Check) runs as a separate dedicated pass below.
         ordered_results: dict[int, dict] = {}
         unregulated_rows: list[dict] = []
         regulated_items: list[tuple[int, dict]] = []
         for idx, ctx in retrieved:
             if ctx is None:
                 continue
+            ctx["matched_custom_rules"] = []
+            ctx["workspace_id"] = workspace_id
+            ctx["report_id"] = rid
             if not ctx["relevant_refs"]:
                 unreg_row = _unregulated_clause_result(ctx)
                 ordered_results[idx] = unreg_row
                 unregulated_rows.append(unreg_row)
             else:
                 regulated_items.append((idx, ctx))
+
+        playbook_results: list[dict] = []
+
+        def _run_playbook_pass() -> None:
+            nonlocal playbook_results
+            if not _eff_rules:
+                return
+            try:
+                playbook_results = _custom_rules.evaluate_clauses_against_playbook(
+                    clauses_to_check, _eff_rules, _routed_cats_map, doc_type=doc_type
+                )
+                print(f"[Compliance] Playbook pass evaluated {len(playbook_results)} clause(s)")
+            except Exception as _pe:
+                print(f"[Compliance] Playbook pass skipped: {_pe}")
 
         def _run_pass3_sweep() -> None:
             if not unregulated_rows:
@@ -1685,7 +1829,7 @@ def _run_analyze_pass(
         f_sweep = sweep_pool.submit(_run_pass3_sweep)
 
         batch_size = max(1, int(os.environ.get("COMPLIANCE_CLAUSE_BATCH_SIZE", "4")))
-        verify_workers = max(1, int(os.environ.get("COMPLIANCE_VERIFY_WORKERS", "4")))
+        verify_workers = max(1, int(os.environ.get("COMPLIANCE_VERIFY_WORKERS", "2")))
         batches = [
             regulated_items[i:i + batch_size]
             for i in range(0, len(regulated_items), batch_size)
@@ -1711,12 +1855,16 @@ def _run_analyze_pass(
                     for batch_out in executor.map(_verify_batch_worker, batches):
                         _check_cancel()
                         done_batches += 1
-                        pct = 40 + int((done_batches / total_batches) * 50)
+                        pct = 40 + int((done_batches / total_batches) * 40)
                         _emit("analyze", pct, f"Validasi regulasi ({done_batches}/{total_batches})...")
                         for idx, res in batch_out:
                             ordered_results[idx] = res
 
             f_sweep.result()
+            if _eff_rules:
+                _check_cancel()
+                _emit("analyze", 85, "Memeriksa aturan Legal Playbook...")
+                _run_playbook_pass()
         finally:
             sweep_pool.shutdown(wait=True)
 
@@ -1742,7 +1890,11 @@ def _run_analyze_pass(
         )
 
     regulated_count = len(results) - tidak_diatur_count - error_count
-    skor = round((sesuai_count / max(regulated_count, 1)) * 100) if regulated_count > 0 else 100
+    playbook_violated_count = sum(1 for pr in playbook_results if pr.get("status") == "FATAL")
+    playbook_compliant_count = sum(1 for pr in playbook_results if pr.get("status") != "FATAL")
+    total_scored_checks = regulated_count + len(playbook_results)
+    total_passed_checks = sesuai_count + playbook_compliant_count
+    skor = round((total_passed_checks / max(total_scored_checks, 1)) * 100) if total_scored_checks > 0 else 100
 
     menguntungkan_count = sum(1 for r in results if r.get("posisi_perusahaan") == "MENGUNTUNGKAN")
     merugikan_count     = sum(1 for r in results if r.get("posisi_perusahaan") == "MERUGIKAN")
@@ -1770,10 +1922,13 @@ def _run_analyze_pass(
         "skor_posisi": skor_posisi,
         "detected_contract_type": detected_contract_type,
         "missing_clauses_count": len(missing_clauses),
+        "playbook_violated": playbook_violated_count,
+        "playbook_compliant": playbook_compliant_count,
     }
 
     print(f"[Compliance] Done. Score: {summary['skor_kepatuhan']}% | "
           f"SESUAI={sesuai_count} BERESIKO={beresiko_count} FATAL={fatal_count} | "
+          f"playbook: violated={playbook_violated_count} compliant={playbook_compliant_count} | "
           f"posisi: +{menguntungkan_count} / -{merugikan_count} / ={netral_count}")
 
     out_payload = {
@@ -1781,16 +1936,19 @@ def _run_analyze_pass(
         "summary": summary,
         "detected_contract_type": detected_contract_type,
         "missing_clauses": missing_clauses,
+        "playbook_results": playbook_results,
     }
     if bilingual_meta and bilingual_meta.get("is_bilingual"):
-        from services import bilingual_extractor
+        from services import bilingual_extractor, bilingual_glossary
+        segs = bilingual_meta.get("segments", [])
         out_payload["layout_mode"] = bilingual_meta.get("layout_mode", "bilingual_parallel")
         out_payload["column_order"] = bilingual_meta.get("column_order")
         out_payload["governing_language"] = bilingual_meta.get("governing_language", "id")
-        out_payload["segments"] = bilingual_meta.get("segments", [])
-        out_payload["translation_discrepancies"] = bilingual_extractor.find_translation_discrepancies(
-            bilingual_meta.get("segments", [])
-        )
+        out_payload["segments"] = segs
+        out_payload["translation_discrepancies"] = bilingual_extractor.find_translation_discrepancies(segs)
+        glossary = bilingual_glossary.extract_bilingual_glossary(segs, allow_llm_fallback=True)
+        out_payload["bilingual_glossary"] = glossary
+        out_payload["terminology_mismatches"] = bilingual_glossary.check_terminology_consistency(segs, glossary)
     _emit("analyze", 100, "Analisis selesai", "done")
     return out_payload
 
@@ -1850,12 +2008,23 @@ async def start_check_compliance(
     report_id: str | None = Form(None),
     pihak_kita: str = Form("pertama"),
     peran_kita: str | None = Form(None),
+    workspace_id: str | None = Form(None),
+    playbook_categories: str | None = Form(None),
     current_user: dict = Depends(auth.require_role("pengguna")),
     _rl: dict = Depends(rate_limit.llm_rate_limit("check_compliance")),
 ):
     """Accept a contract upload, store it, and return a job_id immediately."""
     temp_path, clean_filename = _save_compliance_upload(file)
     job_id = f"cmp-{uuid.uuid4().hex[:12]}"
+
+    parsed_playbook_cats: list[str] | None = None
+    if playbook_categories is not None and playbook_categories.strip():
+        try:
+            loaded = json.loads(playbook_categories)
+            if isinstance(loaded, list):
+                parsed_playbook_cats = [str(c).strip() for c in loaded if str(c).strip()]
+        except Exception:
+            parsed_playbook_cats = [c.strip() for c in playbook_categories.split(",") if c.strip()]
 
     with _COMPLIANCE_JOBS_LOCK:
         _prune_old_compliance_jobs()
@@ -1869,6 +2038,8 @@ async def start_check_compliance(
             "clean_filename": clean_filename,
             "use_ocr": use_ocr,
             "report_id": report_id,
+            "workspace_id": workspace_id,
+            "playbook_categories": parsed_playbook_cats,
             "pihak_kita": pihak_kita,
             "peran_kita": peran_kita,
             "current_user": current_user,
@@ -1987,6 +2158,8 @@ async def start_analyze_compliance(
         extracted = job["extracted"]
         report_id = job["report_id"]
         job_user = job["current_user"]
+        job_workspace_id = job.get("workspace_id")
+        job_playbook_categories = job.get("playbook_categories")
 
     _progress_cb, _cancel_check = _make_job_callbacks(job_id)
 
@@ -1995,6 +2168,8 @@ async def start_analyze_compliance(
             out_payload = _run_analyze_pass(
                 extracted, report_id, job_user,
                 progress_cb=_progress_cb, cancel_check=_cancel_check,
+                workspace_id=job_workspace_id,
+                playbook_categories=job_playbook_categories,
             )
             try:
                 _record_matched_regulations(out_payload)
