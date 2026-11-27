@@ -74,7 +74,54 @@ def apply_status_transition(
                 note,
             ),
         )
+        if norm_new in ("dicabut", "dicabut_sebagian", "diubah"):
+            notify_workspaces_of_status_change(conn, regulation_id, norm_new, note=note)
     return changed
+
+
+def notify_workspaces_of_status_change(
+    conn,
+    regulation_id: int,
+    new_status: str,
+    note: Optional[str] = None,
+) -> int:
+    """Emit navbar bell notifications for workspaces referencing a repealed/amended regulation."""
+    try:
+        has_ws_refs = conn.execute(
+            """
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_name = 'workspace_references'
+            LIMIT 1
+            """
+        ).fetchone()
+        if not has_ws_refs:
+            return 0
+
+        affected = conn.execute(
+            """
+            SELECT DISTINCT wr.report_id, wr.user_id
+            FROM workspace_references wr
+            WHERE wr.regulation_id = %s
+              AND wr.user_id IS NOT NULL
+            """,
+            (regulation_id,),
+        ).fetchall()
+        inserted = 0
+        for ws in affected:
+            uid = str(ws["user_id"])
+            conn.execute(
+                """
+                INSERT INTO document_notifications
+                    (id, recipient_id, actor_id, report_id, event_type, reference_id, edit_count, is_read)
+                VALUES (%s, %s, %s, %s, 'regulation_status_changed', %s, 1, FALSE)
+                """,
+                (uuid.uuid4().hex, uid, uid, ws["report_id"], f"reg:{regulation_id}:{new_status}"),
+            )
+            inserted += 1
+        return inserted
+    except Exception:
+        return 0
 
 
 def record_regulation_relation(

@@ -82,8 +82,77 @@ async def list_sources(report_id: str | None = None,
             "filename": fname,
             "ai_confidence": None,
             "approval_mode": None,
-            "active": ref not in excluded,
         })
+
+    # Enrich with workspace_references provenance & surface fetching/extracting/failed URL imports
+    if rid:
+        try:
+            from services.scraper.url_importer import reap_stale_url_imports
+
+            reap_stale_url_imports()
+            ws_refs = pg_service.query(
+                "SELECT source_type, regulation_id, upload_id, title, source_url, "
+                "source_url_sanitized, portal_label, legal_status_snapshot, status, error_message, fetched_at "
+                "FROM workspace_references WHERE report_id = %s AND user_id = %s "
+                "ORDER BY created_at DESC",
+                (rid, uid),
+            )
+            by_upload = {w["upload_id"]: w for w in ws_refs if w.get("upload_id")}
+            by_reg = {w["regulation_id"]: w for w in ws_refs if w.get("regulation_id")}
+            seen_upload_ids: set[str] = set()
+            for d in docs:
+                sr = d.get("source_ref") or ""
+                if sr.startswith("internal:"):
+                    up_id = sr.split(":", 1)[1]
+                    seen_upload_ids.add(up_id)
+                    meta = by_upload.get(up_id)
+                    if meta:
+                        d["source_type"] = meta.get("source_type")
+                        d["upload_id"] = up_id
+                        d["source_url"] = meta.get("source_url_sanitized") or meta.get("source_url")
+                        d["portal_label"] = meta.get("portal_label")
+                        d["ref_status"] = meta.get("status") or "active"
+                        d["error_message"] = meta.get("error_message")
+                        d["fetched_at"] = meta["fetched_at"].isoformat() if meta.get("fetched_at") else None
+                elif sr.startswith("reg:"):
+                    try:
+                        reg_num = int(sr.split(":", 1)[1])
+                    except ValueError:
+                        reg_num = None
+                    meta = by_reg.get(reg_num) if reg_num else None
+                    if meta:
+                        d["source_type"] = meta.get("source_type")
+                        d["source_url"] = meta.get("source_url") or d.get("source_url")
+                        d["portal_label"] = meta.get("portal_label")
+                        d["legal_status_snapshot"] = meta.get("legal_status_snapshot")
+
+            # Add fetching / extracting / failed URL imports that do not have chunks yet
+            for w in ws_refs:
+                up_id = w.get("upload_id")
+                if w.get("source_type") == "url" and up_id and up_id not in seen_upload_ids:
+                    ref = f"internal:{up_id}"
+                    st = w.get("status") or "fetching"
+                    docs.append({
+                        "id": ref,
+                        "source_ref": ref,
+                        "upload_id": up_id,
+                        "judul": w.get("title") or w.get("source_url_sanitized") or "Importing URL...",
+                        "nomor": w.get("source_url_sanitized") or "",
+                        "jenis": "Dokumen Internal",
+                        "sektor": "Internal",
+                        "status": "Internal",
+                        "klasifikasi": "Internal",
+                        "filename": w.get("title") or "URL Import",
+                        "source_type": "url",
+                        "source_url": w.get("source_url_sanitized") or w.get("source_url"),
+                        "portal_label": w.get("portal_label"),
+                        "ref_status": st,
+                        "error_message": w.get("error_message"),
+                        "fetched_at": w["fetched_at"].isoformat() if w.get("fetched_at") else None,
+                        "active": st == "active" and ref not in excluded,
+                    })
+        except Exception:
+            pass
     return {"documents": docs}
 
 

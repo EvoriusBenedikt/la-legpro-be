@@ -325,6 +325,33 @@ async def grant_history(
 
 # ── Bulk (declared before /{grant_id}/... routes) ───────────────────────────
 
+def _notify_grant_change(grant_id: str, actor: dict, kind: str, event_type: str, title_prefix: str, description: Optional[str] = None) -> None:
+    """Notify the grantee when an admin revokes or modifies their access grant."""
+    try:
+        row = pg_service.query_one(
+            "SELECT ag.granted_to, ag.doc_id, r.judul "
+            "FROM access_grants ag LEFT JOIN regulations r ON ag.doc_id = r.id::text "
+            "WHERE ag.id = %s",
+            (grant_id,),
+        )
+        if not row or not row.get("granted_to"):
+            return
+        from services.notification import create_notification
+        doc_title = row.get("judul") or row["doc_id"]
+        create_notification(
+            row["granted_to"],
+            kind=kind,
+            event_type=event_type,
+            title=f"{title_prefix}: {doc_title}",
+            description=description or f"Diperbarui oleh {actor.get('username') or 'Admin'}",
+            actor_id=actor.get("id"),
+            target_type="document",
+            target_id=row["doc_id"],
+        )
+    except Exception:
+        pass
+
+
 @router.post("/bulk")
 async def bulk_action(body: BulkBody, current_user: dict = Depends(auth.require_role("admin"))):
     if body.action == "extend" and body.expiry is None:
@@ -355,6 +382,12 @@ async def bulk_action(body: BulkBody, current_user: dict = Depends(auth.require_
         logger.exception("bulk access grant action failed")
         raise HTTPException(status_code=500, detail="Internal server error")
     _flush_audit(current_user, audits)
+    for r in results:
+        if r.get("ok"):
+            if body.action == "revoke":
+                _notify_grant_change(r["id"], current_user, "warning", "access_revoked", "Akses dokumen dicabut")
+            elif body.action == "extend":
+                _notify_grant_change(r["id"], current_user, "info", "access_updated", "Masa berlaku akses diperbarui")
     ok_count = sum(1 for r in results if r["ok"])
     return {"results": results, "ok_count": ok_count, "fail_count": len(results) - ok_count}
 
@@ -366,6 +399,7 @@ async def revoke(grant_id: str = GrantId, body: Optional[RevokeBody] = None,
                  current_user: dict = Depends(auth.require_role("admin"))):
     note = (body.note.strip() if body and body.note else None)
     _run_single(grant_id, current_user, lambda conn, g: _do_revoke(conn, g, current_user, note))
+    _notify_grant_change(grant_id, current_user, "warning", "access_revoked", "Akses dokumen dicabut", note)
     return {"id": grant_id, "status": "revoked"}
 
 
@@ -374,6 +408,7 @@ async def set_expiry(body: ExpirySpec, grant_id: str = GrantId,
                      current_user: dict = Depends(auth.require_role("admin"))):
     spec = body.model_dump()
     _run_single(grant_id, current_user, lambda conn, g: _do_expiry(conn, g, current_user, spec))
+    _notify_grant_change(grant_id, current_user, "info", "access_updated", "Masa berlaku akses diperbarui")
     row = pg_service.query_one(
         f"SELECT {gp.iso_z('expires_at')} AS expires_at FROM access_grants WHERE id = %s", (grant_id,))
     return {"id": grant_id, "expires_at": row["expires_at"] if row else None}
@@ -392,6 +427,7 @@ async def set_permission(body: PermissionBody, grant_id: str = GrantId,
         return ("UPDATE_ACCESS_PERMISSION",
                 _audit_text(g, f"permission: {g['permission']} -> {body.permission}"))
     _run_single(grant_id, current_user, _apply)
+    _notify_grant_change(grant_id, current_user, "info", "access_updated", f"Izin akses diubah ke {body.permission}")
     return {"id": grant_id, "permission": body.permission}
 
 

@@ -388,6 +388,19 @@ async def grant_document_access(
     from services.db_service import log_audit
     log_audit(current_user.get("id", ""), "GRANT_ACCESS", doc_id, 
               f"Diberikan kepada: {req.granted_to}, Dokumen: {doc_judul}")
+
+    from services.notification import create_notification
+    grantor_name = current_user.get("username") or current_user.get("email") or "Admin"
+    create_notification(
+        req.granted_to,
+        kind="success",
+        event_type="access_granted",
+        title=f"Akses dokumen diberikan: {doc_judul}",
+        description=f"Diberikan oleh {grantor_name}",
+        actor_id=current_user.get("id"),
+        target_type="document",
+        target_id=doc_id,
+    )
     
     return {"message": "Akses berhasil diberikan."}
 
@@ -456,6 +469,19 @@ async def revoke_grant(grant_id: str, current_user: dict = Depends(auth.get_curr
     
     from services.db_service import log_audit
     log_audit(current_user.get("id", ""), "REVOKE_ACCESS", row["doc_id"], f"Akses dicabut dari: {row['granted_to']}")
+
+    from services.notification import create_notification
+    doc_title = row.get("judul") or row["doc_id"]
+    create_notification(
+        row["granted_to"],
+        kind="warning",
+        event_type="access_revoked",
+        title=f"Akses dokumen dicabut: {doc_title}",
+        description=f"Dicabut oleh {current_user.get('username') or 'Admin'}",
+        actor_id=current_user.get("id"),
+        target_type="document",
+        target_id=row["doc_id"],
+    )
     return {"message": "Akses berhasil dicabut."}
 
 def _classify_threshold() -> int:
@@ -946,3 +972,281 @@ async def regulations_freshness_summary(
             return get_freshness_summary(conn)
 
     return await asyncio.to_thread(_load)
+
+
+class WorkspaceReferenceImportRequest(BaseModel):
+    mode: str  # 'catalog' | 'url'
+    regulation_id: int | None = None
+    url: str | None = None
+
+
+class WorkspaceUrlImportRequest(BaseModel):
+    url: str
+
+
+class CommitPreviewRequest(BaseModel):
+    preview_id: str
+    display_title: str | None = None
+    activate_immediately: bool = True
+
+
+class RenameReferenceTitleRequest(BaseModel):
+    title: str
+
+
+@router.post("/workspaces/{report_id}/references/preview-url")
+async def preview_workspace_url_reference(
+    report_id: str,
+    req: WorkspaceUrlImportRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Stage & extract a URL into reference_previews (202 Accepted, zero vectors written)."""
+    from fastapi.responses import JSONResponse
+    from services.safe_fetcher import SafeFetchError
+    from services.scraper.url_importer import DuplicateReferenceError, QuotaExceededError
+    from services.scraper.url_preview import start_url_preview
+
+    uid = str(current_user["id"])
+    try:
+        res = await asyncio.to_thread(start_url_preview, report_id, uid, req.url)
+        return JSONResponse(content=res, status_code=202)
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except DuplicateReferenceError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except SafeFetchError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/workspaces/{report_id}/references/previews/{preview_id}")
+async def get_workspace_url_preview(
+    report_id: str,
+    preview_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    from services.scraper.url_preview import get_url_preview
+
+    res = await asyncio.to_thread(get_url_preview, preview_id, report_id, str(current_user["id"]))
+    if not res:
+        raise HTTPException(status_code=404, detail="Preview not found.")
+    return res
+
+
+@router.post("/workspaces/{report_id}/references/commit-preview")
+async def commit_workspace_url_preview(
+    report_id: str,
+    req: CommitPreviewRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    from services.scraper.url_importer import DuplicateReferenceError, QuotaExceededError
+    from services.scraper.url_preview import PreviewStateError, commit_url_preview
+
+    try:
+        return await asyncio.to_thread(
+            commit_url_preview,
+            report_id,
+            str(current_user["id"]),
+            req.preview_id,
+            req.display_title,
+            req.activate_immediately,
+        )
+    except PreviewStateError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except DuplicateReferenceError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.delete("/workspaces/{report_id}/references/previews/{preview_id}")
+async def discard_workspace_url_preview(
+    report_id: str,
+    preview_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    from services.scraper.url_preview import discard_url_preview
+
+    await asyncio.to_thread(discard_url_preview, preview_id, report_id, str(current_user["id"]))
+    return {"status": "discarded", "preview_id": preview_id}
+
+
+@router.get("/workspaces/{report_id}/references/{upload_id}/preview")
+async def get_workspace_reference_drawer_preview(
+    report_id: str,
+    upload_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    from services.scraper.url_preview import get_workspace_reference_preview
+
+    res = await asyncio.to_thread(
+        get_workspace_reference_preview,
+        report_id,
+        upload_id,
+        str(current_user["id"]),
+    )
+    if not res:
+        raise HTTPException(status_code=404, detail="Reference document not found.")
+    return res
+
+
+@router.get("/workspaces/{report_id}/references/{upload_id}/file")
+async def get_workspace_reference_raw_file(
+    report_id: str,
+    upload_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Return base64-encoded PDF/DOCX bytes as JSON (matching /compliance-history/{id}/file)
+    so browser download managers (e.g. IDM) do not hijack inline preview requests."""
+    import base64
+    from services.scraper.url_preview import find_workspace_reference_file
+
+    file_path, ext = await asyncio.to_thread(
+        find_workspace_reference_file,
+        report_id,
+        upload_id,
+        str(current_user["id"]),
+    )
+    if not file_path:
+        raise HTTPException(status_code=404, detail="Reference file not found on disk.")
+
+    def _read_b64() -> str:
+        with open(file_path, "rb") as f:
+            return base64.b64encode(f.read()).decode("ascii")
+
+    b64_data = await asyncio.to_thread(_read_b64)
+    return {
+        "data": b64_data,
+        "format": ext.lstrip(".") or "pdf",
+    }
+
+
+@router.patch("/workspaces/{report_id}/references/{upload_id}/title")
+async def rename_workspace_reference_title(
+    report_id: str,
+    upload_id: str,
+    req: RenameReferenceTitleRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    new_title = (req.title or "").strip()[:180]
+    if not new_title:
+        raise HTTPException(status_code=400, detail="Title cannot be empty.")
+    uid = str(current_user["id"])
+    clean_uid = upload_id.lower()
+    pg_service.execute(
+        "UPDATE workspace_references SET title = %s, updated_at = NOW() WHERE upload_id = %s AND user_id = %s",
+        (new_title, clean_uid, uid),
+    )
+    pg_service.execute(
+        "UPDATE chunks SET judul = %s WHERE visibility = 'private' AND user_id = %s AND doc_id IS NULL AND id LIKE %s",
+        (new_title, uid, f"internal_{clean_uid}_%"),
+    )
+    return {"upload_id": clean_uid, "title": new_title}
+
+
+@router.get("/regulations/search")
+async def search_regulations_endpoint(
+    q: str = "",
+    limit: int = 12,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Local-first autocomplete search across the regulation catalog."""
+    from services.scraper.reg_search import search_regulations_catalog
+
+    results = await asyncio.to_thread(search_regulations_catalog, q, limit)
+    return {"results": results}
+
+
+@router.get("/workspaces/{report_id}/references/url-quota")
+async def get_workspace_url_quota_endpoint(
+    report_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    from services.scraper.url_importer import get_workspace_url_quota
+
+    return await asyncio.to_thread(get_workspace_url_quota, report_id)
+
+
+@router.post("/workspaces/{report_id}/references/import-url")
+async def import_workspace_url_reference(
+    report_id: str,
+    req: WorkspaceUrlImportRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Async 202 Accepted URL import scoped strictly to the workspace Reference Base."""
+    from fastapi.responses import JSONResponse
+    from services.safe_fetcher import SafeFetchError
+    from services.scraper.url_importer import (
+        DuplicateReferenceError,
+        QuotaExceededError,
+        enqueue_workspace_url_import,
+    )
+
+    uid = str(current_user["id"])
+    try:
+        result = await asyncio.to_thread(enqueue_workspace_url_import, report_id, uid, req.url)
+        return JSONResponse(content=result, status_code=202)
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except DuplicateReferenceError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except SafeFetchError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/workspaces/{report_id}/references/{upload_id}")
+async def delete_workspace_url_reference(
+    report_id: str,
+    upload_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Atomically delete chunks, snapshot file, and workspace_references row."""
+    from services.scraper.url_importer import delete_workspace_reference
+
+    uid = str(current_user["id"])
+    await asyncio.to_thread(delete_workspace_reference, report_id, upload_id, uid)
+    return {"status": "deleted", "upload_id": upload_id}
+
+
+@router.post("/workspaces/{report_id}/references/import")
+async def import_workspace_reference(
+    report_id: str,
+    req: WorkspaceReferenceImportRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Attach a catalog regulation or enqueue a workspace-scoped URL import."""
+    from fastapi.responses import JSONResponse
+    from services.safe_fetcher import SafeFetchError
+    from services.scraper.url_importer import (
+        DuplicateReferenceError,
+        QuotaExceededError,
+        enqueue_workspace_url_import,
+        import_catalog_regulation_to_workspace,
+    )
+
+    uid = str(current_user["id"])
+    try:
+        if req.mode == "catalog":
+            if not req.regulation_id:
+                raise HTTPException(status_code=400, detail="regulation_id is required.")
+            result = await asyncio.to_thread(
+                import_catalog_regulation_to_workspace,
+                report_id,
+                uid,
+                req.regulation_id,
+            )
+            status_code = 202 if result.get("sync_status") == "syncing" else 200
+            return JSONResponse(content=result, status_code=status_code)
+        if req.mode == "url":
+            if not req.url:
+                raise HTTPException(status_code=400, detail="url is required.")
+            result = await asyncio.to_thread(enqueue_workspace_url_import, report_id, uid, req.url)
+            return JSONResponse(content=result, status_code=202)
+        raise HTTPException(status_code=400, detail="mode must be 'catalog' or 'url'.")
+    except QuotaExceededError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except DuplicateReferenceError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except SafeFetchError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))

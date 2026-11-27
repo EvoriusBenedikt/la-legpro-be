@@ -223,6 +223,15 @@ def save_compliance_report(req: ComplianceReportSave, current_user: dict = Depen
 
     _ingest_report_clauses(report_id, req.filename, req.results, current_user["id"])
 
+    try:
+        from services.counterparty.normalizer import extract_party_names
+        from services.counterparty.screener import trigger_counterparty_screening_async
+
+        parties = extract_party_names(req.company_name, req.results)
+        trigger_counterparty_screening_async(report_id, parties)
+    except Exception as e:
+        print(f"[Counterparty] Post-save screening hook skipped: {e}")
+
     return {"report_id": report_id, "notebook_id": notebook_id}
 
 @router.get("/compliance-history")
@@ -1109,3 +1118,55 @@ def export_calendar(report_id: str, current_user: dict = Depends(get_current_use
     return Response(content=ics_content, media_type="text/calendar", headers={
         "Content-Disposition": f"attachment; filename=contract_expiry_{company_name.replace(' ', '_')}.ics"
     })
+
+
+class CounterpartyMuteRequest(BaseModel):
+    muted: bool
+
+
+@router.get("/workspaces/{report_id}/counterparty-risk")
+def get_workspace_counterparty_risk_endpoint(
+    report_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    from services.counterparty.screener import get_workspace_counterparty_risk
+
+    return get_workspace_counterparty_risk(report_id)
+
+
+@router.post("/workspaces/{report_id}/counterparty-risk/recheck")
+def recheck_workspace_counterparty_risk_endpoint(
+    report_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    from services.counterparty.normalizer import extract_party_names
+    from services.counterparty.screener import get_workspace_counterparty_risk, screen_workspace_counterparties
+
+    row = pg_service.query_one(
+        "SELECT company_name, results_json FROM compliance_history WHERE id = %s AND user_id = %s",
+        (report_id, current_user["id"]),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    results = row.get("results_json")
+    if isinstance(results, str):
+        try:
+            results = json.loads(results)
+        except Exception:
+            results = {}
+    parties = extract_party_names(row.get("company_name"), results)
+    screen_workspace_counterparties(report_id, parties, force_refresh=True)
+    return get_workspace_counterparty_risk(report_id)
+
+
+@router.patch("/workspaces/{report_id}/counterparty-risk/mute")
+def mute_workspace_counterparty_rescreen_endpoint(
+    report_id: str,
+    req: CounterpartyMuteRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    pg_service.execute(
+        "UPDATE workspace_counterparties SET muted_rescreen = %s WHERE report_id = %s",
+        (req.muted, report_id),
+    )
+    return {"report_id": report_id, "muted_rescreen": req.muted}

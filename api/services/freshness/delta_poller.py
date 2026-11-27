@@ -14,12 +14,28 @@ from services.scraper.category_classifier import classify_regulation_category
 DEFAULT_DELTA_PORTALS = ("bpk", "peraturan_go_id", "kominfo", "ojk", "bi")
 
 
+def _active_delta_portals() -> tuple[str, ...]:
+    """Return enabled portal keys from scraper_config, falling back to DEFAULT_DELTA_PORTALS."""
+    try:
+        rows = pg_service.query(
+            "SELECT scraper_id FROM scraper_config WHERE active = TRUE ORDER BY scraper_id ASC"
+        )
+        keys = tuple(r["scraper_id"] for r in rows if r.get("scraper_id") in PORTAL_BY_KEY)
+        if keys:
+            return keys
+    except Exception:
+        pass
+    return DEFAULT_DELTA_PORTALS
+
+
 def run_delta_poll(
-    portals: Iterable[str] = DEFAULT_DELTA_PORTALS,
+    portals: Optional[Iterable[str]] = None,
     max_pages: int = 3,
     min_year: Optional[int] = None,
 ) -> dict:
-    """Scan pages 1..max_pages of priority portals for net-new regulations and cascade repeals/amendments."""
+    """Scan pages 1..max_pages of enabled portals for net-new regulations and cascade repeals/amendments."""
+    if portals is None:
+        portals = _active_delta_portals()
     if min_year is None:
         min_year = max(2020, datetime.datetime.now().year - 1)
 
@@ -80,8 +96,8 @@ def run_delta_poll(
                 conn.execute(
                     "INSERT INTO scraper_crawl_queue "
                     "(id, batch_id, portal_key, source_url, canonical_key, jenis, nomor, tahun, "
-                    "tentang, raw_subject, mapped_category_code, legal_status, pdf_url, status) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued') "
+                    "tentang, raw_subject, mapped_category_code, legal_status, pdf_url, status, hydration_status, priority) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'queued', 'queued', 0) "
                     "ON CONFLICT (source_url) DO NOTHING",
                     (
                         uuid.uuid4().hex,

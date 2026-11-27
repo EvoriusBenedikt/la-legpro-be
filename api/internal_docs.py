@@ -254,6 +254,23 @@ def delete_internal_doc(
                 "WHERE user_id = %s AND source_ref = %s",
                 (uid, source_ref),
             )
+            deleted_refs = 0
+            try:
+                ref_rows = conn.execute(
+                    "SELECT local_path FROM workspace_references WHERE upload_id = %s AND user_id = %s",
+                    (upload_id.lower(), uid),
+                ).fetchall()
+                ref_cur = conn.execute(
+                    "DELETE FROM workspace_references WHERE upload_id = %s AND user_id = %s",
+                    (upload_id.lower(), uid),
+                )
+                deleted_refs = ref_cur.rowcount or 0
+                for rr in ref_rows:
+                    lp = rr.get("local_path") if isinstance(rr, dict) else None
+                    if lp and os.path.exists(lp):
+                        os.remove(lp)
+            except Exception:
+                pass
 
     if affected_rows:
         from services import kb_sync
@@ -262,7 +279,7 @@ def delete_internal_doc(
             if rid:
                 kb_sync.mark_report_stale(rid, "workspace_reference_removed")
 
-    if deleted_chunks == 0:
+    if deleted_chunks == 0 and deleted_refs == 0:
         raise HTTPException(status_code=404, detail="Internal reference not found.")
 
     return {"status": "deleted", "upload_id": upload_id.lower(), "deleted_chunks": deleted_chunks}

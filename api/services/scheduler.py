@@ -14,6 +14,7 @@ snapshot instead of sqlite3 file copies.
 import os
 import json
 import asyncio
+import concurrent.futures
 import psutil
 from datetime import datetime, timedelta, timezone
 
@@ -21,6 +22,11 @@ from services import backup_service, host_metrics, pg_service
 
 _DELTA_POLL_LOCK_KEY = 903101
 _HEARTBEAT_LOCK_KEY = 903102
+_COUNTERPARTY_LOCK_KEY = 903103
+_HYDRATION_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+    max_workers=2,
+    thread_name_prefix="hydration-worker",
+)
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -130,9 +136,68 @@ async def heartbeat_scheduler_loop():
         await asyncio.sleep(3600)
 
 
+async def hydration_worker_loop():
+    """Continuously drain queued regulations via FOR UPDATE SKIP LOCKED in a bounded executor."""
+    await asyncio.sleep(25)
+    loop = asyncio.get_running_loop()
+    while True:
+        claimed = 0
+        try:
+            from services.scraper.hydrator import run_hydration_batch
+
+            result = await loop.run_in_executor(_HYDRATION_EXECUTOR, run_hydration_batch, 3)
+            claimed = int((result or {}).get("claimed") or 0)
+            if claimed > 0:
+                print(f"[Hydration:Worker] {result}")
+        except Exception as e:
+            print(f"Hydration worker loop error: {e}")
+
+        # Drain quickly while work remains, otherwise idle-poll every 30s
+        await asyncio.sleep(2 if claimed > 0 else 30)
+
+
+async def counterparty_rescreen_loop():
+    """Weekly counterparty re-screening for active unmuted workspaces."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            from services.counterparty.screener import run_weekly_counterparty_rescreen
+
+            result = await asyncio.to_thread(
+                _try_run_with_advisory_lock,
+                _COUNTERPARTY_LOCK_KEY,
+                run_weekly_counterparty_rescreen,
+            )
+            if result is not None and (result.get("rescreened") or 0) > 0:
+                print(f"[Counterparty:Rescreen] {result}")
+        except Exception as e:
+            print(f"Counterparty rescreen loop error: {e}")
+
+        await asyncio.sleep(7 * 24 * 3600)
+
+
+async def preview_cleanup_loop():
+    """Remove expired reference_previews rows and temp files every 15 minutes."""
+    await asyncio.sleep(90)
+    while True:
+        try:
+            from services.scraper.url_preview import cleanup_expired_previews
+
+            removed = await asyncio.to_thread(cleanup_expired_previews)
+            if removed:
+                print(f"[PreviewCleanup] Removed {removed} expired preview(s)")
+        except Exception as e:
+            print(f"Preview cleanup loop error: {e}")
+
+        await asyncio.sleep(900)
+
+
 def start_background_loops():
     """Create the asyncio background tasks. Called from main.py's async startup event."""
     asyncio.create_task(system_metrics_loop())
     asyncio.create_task(backup_scheduler_loop())
     asyncio.create_task(delta_poll_scheduler_loop())
     asyncio.create_task(heartbeat_scheduler_loop())
+    asyncio.create_task(hydration_worker_loop())
+    asyncio.create_task(counterparty_rescreen_loop())
+    asyncio.create_task(preview_cleanup_loop())

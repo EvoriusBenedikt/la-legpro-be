@@ -329,6 +329,7 @@ def verify_report_access(report_id: str, user_id: str) -> dict:
 
     is_owner = (row["user_id"] == user_id)
     color_index = 0
+    collab_role = "owner"
     if not is_owner:
         nb_id = row.get("notebook_id") or row["id"]
         collab = pg_service.query_one(
@@ -338,6 +339,7 @@ def verify_report_access(report_id: str, user_id: str) -> dict:
         if not collab:
             raise HTTPException(status_code=404, detail="Document report not found or access denied")
         color_index = collab.get("color_index", 1)
+        collab_role = (collab.get("role") or "editor").lower()
 
     return {
         "id": row["id"],
@@ -346,6 +348,7 @@ def verify_report_access(report_id: str, user_id: str) -> dict:
         "owner_id": row["user_id"],
         "notebook_id": row.get("notebook_id"),
         "is_owner": is_owner,
+        "collab_role": collab_role,
         "color_index": color_index,
     }
 
@@ -1470,7 +1473,9 @@ def save_editor_draft(
     current_user: dict = Depends(get_current_user),
 ):
     _ensure_editor_tables()
-    verify_report_access(report_id, current_user["id"])
+    access = verify_report_access(report_id, current_user["id"])
+    if access.get("collab_role") == "viewer":
+        raise HTTPException(status_code=403, detail="Akses hanya-baca (viewer): Anda tidak dapat mengedit dokumen ini")
     draft_id = str(uuid.uuid4())
     json_str = json.dumps(req.content_json) if req.content_json is not None else None
     rows = pg_service.execute_returning(
@@ -1521,7 +1526,9 @@ def create_editor_comment(
     current_user: dict = Depends(get_current_user),
 ):
     _ensure_editor_tables()
-    verify_report_access(report_id, current_user["id"])
+    access = verify_report_access(report_id, current_user["id"])
+    if access.get("collab_role") == "viewer":
+        raise HTTPException(status_code=403, detail="Akses hanya-baca (viewer): Anda tidak dapat mengedit dokumen ini")
     comment_id = req.id or f"cmt-{uuid.uuid4().hex[:10]}"
     author = current_user.get("username") or "Reviewer"
     rows = pg_service.execute_returning(
@@ -1552,7 +1559,9 @@ def reply_editor_comment(
     current_user: dict = Depends(get_current_user),
 ):
     _ensure_editor_tables()
-    verify_report_access(report_id, current_user["id"])
+    access = verify_report_access(report_id, current_user["id"])
+    if access.get("collab_role") == "viewer":
+        raise HTTPException(status_code=403, detail="Akses hanya-baca (viewer): Anda tidak dapat mengedit dokumen ini")
     existing = pg_service.query_one(
         "SELECT user_id, replies_json FROM document_editor_comments WHERE id = %s AND report_id = %s",
         (comment_id, report_id),
@@ -1608,7 +1617,9 @@ def resolve_editor_comment(
     current_user: dict = Depends(get_current_user),
 ):
     _ensure_editor_tables()
-    verify_report_access(report_id, current_user["id"])
+    access = verify_report_access(report_id, current_user["id"])
+    if access.get("collab_role") == "viewer":
+        raise HTTPException(status_code=403, detail="Akses hanya-baca (viewer): Anda tidak dapat mengedit dokumen ini")
     rows = pg_service.execute_returning(
         """
         UPDATE document_editor_comments
@@ -1942,6 +1953,21 @@ def invite_collaborator(
         (collab_id, notebook_id, target_user["id"], current_user["id"], "editor", next_color),
     )
 
+    from services.notification import create_notification
+    inviter_name = current_user.get("username") or current_user.get("email") or "Rekan kerja"
+    ws_title = access.get("filename") or notebook_id
+    create_notification(
+        target_user["id"],
+        kind="invite",
+        event_type="collaborator_invited",
+        title=f"{inviter_name} mengundang Anda ke workspace: {ws_title}",
+        description="Anda kini dapat membuka dan berkolaborasi di dokumen ini.",
+        actor_id=current_user["id"],
+        target_type="workspace",
+        target_id=notebook_id,
+        metadata={"target_title": ws_title, "inviter_name": inviter_name},
+    )
+
     return get_collaborators(report_id, current_user=current_user)
 
 
@@ -1969,6 +1995,20 @@ def remove_collaborator(
         "DELETE FROM workspace_presence WHERE report_id = %s AND user_id = %s",
         (report_id, target_user_id),
     )
+    if not is_self:
+        from services.notification import create_notification
+        actor_name = current_user.get("username") or current_user.get("email") or "Pemilik"
+        ws_title = access.get("filename") or notebook_id
+        create_notification(
+            target_user_id,
+            kind="warning",
+            event_type="collaborator_removed",
+            title=f"Akses kolaborator dihapus: {ws_title}",
+            description=f"Dihapus oleh {actor_name}",
+            actor_id=current_user["id"],
+            target_type="workspace",
+            target_id=notebook_id,
+        )
     return {"status": "removed", "user_id": target_user_id}
 
 
@@ -2184,7 +2224,9 @@ def restore_editor_version(
     current_user: dict = Depends(get_current_user),
 ):
     _ensure_editor_tables()
-    verify_report_access(report_id, current_user["id"])
+    access = verify_report_access(report_id, current_user["id"])
+    if access.get("collab_role") == "viewer":
+        raise HTTPException(status_code=403, detail="Akses hanya-baca (viewer): Anda tidak dapat mengedit dokumen ini")
 
     ver = pg_service.query_one(
         "SELECT version_number, snapshot_html FROM document_editor_versions WHERE id = %s AND report_id = %s",
