@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+  <meta charset="utf-8" />
+  <title>{{ payload.overview.document_title }}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 18mm 15mm 20mm 15mm;
+      @top-right {
+        content: "{{ labels.confidential_header }}";
+        font-family: "Inter", "Noto Sans", Arial, sans-serif;
+        font-size: 7.5pt;
+        color: #64748B;
+      }
+      @bottom-left {
+        content: "{{ doc_title_css }}";
+        font-family: "Inter", "Noto Sans", Arial, sans-serif;
+        font-size: 7.5pt;
+        color: #64748B;
+      }
+      @bottom-right {
+        content: "{{ labels.page }} " counter(page) " {{ labels.of }} " counter(pages);
+        font-family: "Inter", "Noto Sans", Arial, sans-serif;
+        font-size: 7.5pt;
+        color: #64748B;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Inter", "Noto Sans", "Segoe UI", Arial, sans-serif;
+      font-size: 9pt;
+      line-height: 1.48;
+      color: #0F172A;
+      margin: 0;
+    }
+
+    .doc-banner {
+      border-bottom: 2px solid #1D4ED8;
+      padding-bottom: 10pt;
+      margin-bottom: 14pt;
+    }
+    .brand-kicker {
+      font-size: 7.5pt;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #1D4ED8;
+      margin-bottom: 3pt;
+    }
+    h1 {
+      font-size: 16pt;
+      line-height: 1.2;
+      margin: 0 0 4pt 0;
+      color: #0F172A;
+    }
+    .sub-meta {
+      font-size: 8pt;
+      color: #475569;
+    }
+
+    h2 {
+      font-size: 11pt;
+      color: #0F172A;
+      border-left: 3pt solid #2563EB;
+      padding-left: 7pt;
+      margin: 16pt 0 8pt 0;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    h3 {
+      font-size: 9.5pt;
+      color: #1E293B;
+      margin: 10pt 0 5pt 0;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 6pt 0 12pt 0;
+      font-size: 8.2pt;
+    }
+    thead { display: table-header-group; }
+    tr, .callout-box, .party-card, .signoff-box {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #CBD5E1;
+      padding: 5pt 6pt;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #F1F5F9;
+      color: #334155;
+      font-weight: 700;
+      font-size: 7.6pt;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .meta-grid {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 10pt;
+    }
+    .meta-grid td {
+      width: 50%;
+      background: #F8FAFC;
+    }
+    .meta-label {
+      display: block;
+      font-size: 7pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #64748B;
+      margin-bottom: 2pt;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 1.5pt 6pt;
+      border-radius: 999px;
+      font-size: 7.2pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .pill-low { background: #D1FAE5; color: #065F46; }
+    .pill-medium { background: #FEF3C7; color: #92400E; }
+    .pill-high { background: #FFE4E6; color: #9F1239; }
+    .pill-muted {
+      background: #F1F5F9;
+      color: #64748B;
+      border: 1px dashed #CBD5E1;
+      font-weight: 600;
+      text-transform: none;
+    }
+
+    .callout-box {
+      background: #F8FAFC;
+      border: 1px solid #CBD5E1;
+      border-left: 3pt solid #2563EB;
+      border-radius: 4pt;
+      padding: 8pt 10pt;
+      margin: 6pt 0 12pt 0;
+    }
+
+    .party-card {
+      border: 1px solid #CBD5E1;
+      border-radius: 4pt;
+      padding: 8pt 10pt;
+      margin-bottom: 8pt;
+      background: #FFFFFF;
+    }
+    .party-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 1px solid #E2E8F0;
+      padding-bottom: 4pt;
+      margin-bottom: 5pt;
+    }
+    .party-name { font-weight: 700; font-size: 9.5pt; color: #0F172A; }
+    .party-role { font-size: 7.8pt; color: #2563EB; font-weight: 600; }
+
+    ul {
+      margin: 3pt 0 6pt 14pt;
+      padding: 0;
+    }
+    li { margin-bottom: 2.5pt; }
+
+    .cite-tag {
+      display: inline-block;
+      background: #EFF6FF;
+      color: #1D4ED8;
+      border: 1px solid #BFDBFE;
+      border-radius: 3pt;
+      padding: 1pt 4pt;
+      font-size: 7pt;
+      margin: 1pt 2pt 1pt 0;
+    }
+
+    .signoff-box {
+      margin-top: 14pt;
+      border-top: 1px solid #CBD5E1;
+      padding-top: 8pt;
+      display: flex;
+      justify-content: space-between;
+      gap: 16pt;
+      font-size: 8.2pt;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <div class="doc-banner">
+    <div class="brand-kicker">{{ labels.brand_kicker }}</div>
+    <h1>{{ payload.overview.document_title }}</h1>
+    <div class="sub-meta">
+      {{ labels.generated_at }}: {{ payload.overview.generated_at }} &middot; {{ payload.overview.engine_version }}
+    </div>
+  </div>
+
+  {% if 1 in include_sections %}
+  <h2>{{ labels.sec_1 }}</h2>
+  <table class="meta-grid">
+    <tr>
+      <td>
+        <span class="meta-label">{{ labels.doc_type }}</span>
+        {% if payload.overview.document_type == not_specified %}
+          <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+        {% else %}
+          {{ payload.overview.document_type }}
+        {% endif %}
+      </td>
+      <td>
+        <span class="meta-label">{{ labels.governing_law }}</span>
+        {% if payload.overview.governing_law_jurisdiction == not_specified %}
+          <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+        {% else %}
+          {{ payload.overview.governing_law_jurisdiction }}
+        {% endif %}
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <span class="meta-label">{{ labels.exec_date }}</span>
+        {% if payload.overview.execution_date == not_specified %}
+          <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+        {% else %}
+          {{ payload.overview.execution_date }}
+        {% endif %}
+      </td>
+      <td>
+        <span class="meta-label">{{ labels.exp_date }}</span>
+        {% if payload.overview.expiration_renewal_date == not_specified %}
+          <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+        {% else %}
+          {{ payload.overview.expiration_renewal_date }}
+        {% endif %}
+      </td>
+    </tr>
+  </table>
+
+  {% if payload.overview.active_references %}
+  <h3>{{ labels.active_refs }}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>{{ labels.ref_title }}</th>
+        <th style="width: 18%;">{{ labels.ref_type }}</th>
+        <th style="width: 18%;">{{ labels.ref_status }}</th>
+        <th style="width: 18%;">{{ labels.ref_fetched }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for ref in payload.overview.active_references %}
+      <tr>
+        <td>{{ ref.title }}</td>
+        <td>{{ ref.portal_label or ref.source_type }}</td>
+        <td>{{ ref.legal_status or "—" }}</td>
+        <td>{{ ref.fetched_at or "—" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% endif %}
+
+  {% if 2 in include_sections %}
+  <h2>{{ labels.sec_2 }}</h2>
+  {% if payload.parties %}
+    {% for p in payload.parties %}
+    <div class="party-card">
+      <div class="party-head">
+        <span class="party-name">{{ p.party_name }}</span>
+        <span class="party-role">{{ p.role }}</span>
+      </div>
+      <div style="font-size: 8.2pt; margin-bottom: 4pt;">
+        <strong>{{ labels.signatory }}:</strong>
+        {% if p.signatory_name == not_specified %}
+          <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+        {% else %}
+          {{ p.signatory_name }}
+        {% endif %}
+        &middot;
+        <strong>{{ labels.signatory_title }}:</strong>
+        {% if p.signatory_title == not_specified %}
+          <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+        {% else %}
+          {{ p.signatory_title }}
+        {% endif %}
+        &middot;
+        <span class="pill {% if p.signature_status == 'signed' %}pill-low{% elif p.signature_status == 'blank_in_draft' %}pill-medium{% else %}pill-muted{% endif %}">
+          {{ p.signature_status }}
+        </span>
+      </div>
+      {% if p.primary_rights %}
+      <div><strong>{{ labels.rights }}:</strong></div>
+      <ul>{% for r in p.primary_rights %}<li>{{ r }}</li>{% endfor %}</ul>
+      {% endif %}
+      {% if p.core_obligations %}
+      <div><strong>{{ labels.obligations }}:</strong></div>
+      <ul>{% for o in p.core_obligations %}<li>{{ o }}</li>{% endfor %}</ul>
+      {% endif %}
+    </div>
+    {% endfor %}
+  {% else %}
+    <p><span class="pill pill-muted">{{ labels.not_specified_label }}</span></p>
+  {% endif %}
+  {% endif %}
+
+  {% if 3 in include_sections %}
+  <h2>{{ labels.sec_3 }}</h2>
+  <div class="callout-box">{{ payload.executive_summary }}</div>
+  {% endif %}
+
+  {% if 4 in include_sections %}
+  <h2>{{ labels.sec_4 }}</h2>
+  {% if payload.clause_matrix %}
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 14%;">{{ labels.col_clause }}</th>
+        <th style="width: 7%;">{{ labels.col_page }}</th>
+        <th style="width: 11%;">{{ labels.col_risk }}</th>
+        <th style="width: 34%;">{{ labels.col_summary }}</th>
+        <th style="width: 34%;">{{ labels.col_rec }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in payload.clause_matrix %}
+      <tr>
+        <td>
+          <strong>{{ row.clause_ref }}</strong>
+          {% if row.title_category %}<div style="color:#475569;font-size:7.5pt;">{{ row.title_category }}</div>{% endif %}
+        </td>
+        <td>{{ row.page_ref }}</td>
+        <td>
+          <span class="pill {% if row.risk_rating == 'High' %}pill-high{% elif row.risk_rating == 'Medium' %}pill-medium{% else %}pill-low{% endif %}">
+            {{ row.risk_rating }}
+          </span>
+        </td>
+        <td>
+          {{ row.summary }}
+          {% if row.citations %}
+          <div style="margin-top:3pt;">{% for c in row.citations %}<span class="cite-tag">{{ c }}</span>{% endfor %}</div>
+          {% endif %}
+        </td>
+        <td>{{ row.recommendation or "—" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>{{ labels.no_clauses }}</p>
+  {% endif %}
+  {% endif %}
+
+  {% if 5 in include_sections %}
+  <h2>{{ labels.sec_5 }}</h2>
+  {% for group_title, group_items, badge_cls in [
+    (labels.high_risk_group, payload.risk_summary.high_risk, "pill-high"),
+    (labels.medium_risk_group, payload.risk_summary.medium_risk, "pill-medium"),
+    (labels.low_risk_group, payload.risk_summary.low_risk, "pill-low")
+  ] %}
+    {% if group_items %}
+    <h3>{{ group_title }} ({{ group_items|length }})</h3>
+    <ul>
+      {% for item in group_items %}
+      <li>
+        <span class="pill {{ badge_cls }}">{{ item.risk_rating }}</span>
+        <strong>{{ item.clause_ref }}</strong>{% if item.title %} — {{ item.title }}{% endif %}:
+        {{ item.summary }}
+        {% if item.recommendation %}<em>({{ item.recommendation }})</em>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  {% endfor %}
+
+  {% if payload.risk_summary.missing_mandatory_clauses %}
+  <h3>{{ labels.missing_clauses }} ({{ payload.risk_summary.missing_mandatory_clauses|length }})</h3>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 24%;">{{ labels.missing_name }}</th>
+        <th style="width: 14%;">{{ labels.col_risk }}</th>
+        <th style="width: 62%;">{{ labels.missing_reason }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for mc in payload.risk_summary.missing_mandatory_clauses %}
+      <tr>
+        <td><strong>{{ mc.clause_name }}</strong></td>
+        <td><span class="pill pill-medium">{{ mc.importance }}</span></td>
+        <td>{{ mc.reason or mc.suggested_text or "—" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% endif %}
+
+  {% if 6 in include_sections %}
+  <h2>{{ labels.sec_6 }}</h2>
+  {% if payload.deadlines_milestones %}
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 18%;">{{ labels.col_trigger }}</th>
+        <th style="width: 22%;">{{ labels.col_event }}</th>
+        <th style="width: 18%;">{{ labels.col_owner }}</th>
+        <th style="width: 30%;">{{ labels.col_action }}</th>
+        <th style="width: 12%;">{{ labels.col_source }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for d in payload.deadlines_milestones %}
+      <tr>
+        <td><strong>{{ d.date_or_trigger }}</strong></td>
+        <td>{{ d.event_deadline }}</td>
+        <td>
+          {% if d.responsible_party == not_specified %}
+            <span class="pill pill-muted">{{ labels.not_specified_label }}</span>
+          {% else %}
+            {{ d.responsible_party }}
+          {% endif %}
+        </td>
+        <td>{{ d.required_action }}</td>
+        <td>{{ d.source_ref }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p><span class="pill pill-muted">{{ labels.no_deadlines }}</span></p>
+  {% endif %}
+  {% endif %}
+
+  {% if 7 in include_sections %}
+  <h2>{{ labels.sec_7 }}</h2>
+  {% if payload.next_steps.immediate_revisions %}
+  <h3>{{ labels.next_revisions }}</h3>
+  <ul>{% for x in payload.next_steps.immediate_revisions %}<li>{{ x }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if payload.next_steps.internal_verification %}
+  <h3>{{ labels.next_verification }}</h3>
+  <ul>{% for x in payload.next_steps.internal_verification %}<li>{{ x }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if payload.next_steps.signoff_checklist %}
+  <h3>{{ labels.next_signoff }}</h3>
+  <ul>{% for x in payload.next_steps.signoff_checklist %}<li>{{ x }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% endif %}
+
+  {% if prepared_by or reviewer_name %}
+  <div class="signoff-box">
+    <div><strong>{{ labels.prepared_by }}:</strong> {{ prepared_by or "—" }}</div>
+    <div><strong>{{ labels.reviewer_name }}:</strong> {{ reviewer_name or "—" }}</div>
+  </div>
+  {% endif %}
+</body>
+</html>

@@ -82,6 +82,7 @@ async def list_sources(report_id: str | None = None,
             "filename": fname,
             "ai_confidence": None,
             "approval_mode": None,
+            "active": ref not in excluded,
         })
 
     # Enrich with workspace_references provenance & surface fetching/extracting/failed URL imports

@@ -98,7 +98,10 @@ def generate_document_from_template(
     }
 
     # 3. Call the LLM with automatic retry on transient drops
+    import time
+    from services.qa_audit_service import record_qa_audit
     session = _make_llm_session()
+    start_ts = time.time()
     try:
         resp = session.post(
             f"{API_BASE_URL}/chat/completions",
@@ -111,6 +114,8 @@ def generate_document_from_template(
     except requests.exceptions.ConnectionError as e:
         raise HTTPException(status_code=503, detail=f"Koneksi ke LLM terputus. Coba lagi dalam beberapa detik. ({str(e)[:100]})")
 
+    latency_ms = int((time.time() - start_ts) * 1000)
+
     if not resp.ok:
         raise HTTPException(
             status_code=502,
@@ -118,11 +123,25 @@ def generate_document_from_template(
         )
 
     try:
-        generated_text = resp.json()["choices"][0]["message"]["content"]
+        resp_json = resp.json()
+        generated_text = resp_json["choices"][0]["message"]["content"]
     except (KeyError, IndexError, ValueError) as e:
         raise HTTPException(
             status_code=502,
             detail=f"Unexpected LLM response format: {str(e)}"
         )
 
-    return {"generated_document": generated_text}
+    tokens_used = resp_json.get("usage", {}).get("total_tokens")
+    model_name = resp_json.get("model") or LLM_MODEL
+    audit_id = record_qa_audit(
+        user=current_user,
+        flow_type="template_generate",
+        doc_id=req.template_id,
+        question_text=f"[template:{template_row.get('title', req.template_id)}] {req.user_prompt}",
+        answer_text=generated_text,
+        model_name=model_name,
+        tokens_used=tokens_used,
+        latency_ms=latency_ms,
+    )
+
+    return {"generated_document": generated_text, "audit_id": audit_id}

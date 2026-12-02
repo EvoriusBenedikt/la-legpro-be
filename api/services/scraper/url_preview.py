@@ -22,7 +22,7 @@ from services.scraper.url_importer import (
 )
 from services.url_extractor import UrlExtractionError, extract_url_payload
 
-_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 _PREVIEWS_DIR = os.path.join(_BASE_DIR, "data", "pdfs", "url_refs", "previews")
 _COMMITTED_DIR = os.path.join(_BASE_DIR, "data", "pdfs", "url_refs", "committed")
 
@@ -116,7 +116,7 @@ def _run_preview_job(preview_id: str, report_id: str, user_id: str, fetch_url: s
                 total_dig = sum(len((doc.load_page(i).get_text("text") or "").strip()) for i in range(page_count))
                 if (total_dig / max(1, page_count)) < 120.0:
                     ocr_used = True
-                    warnings.append("OCR was used on low-text pages — verify numbers and clauses before approving.")
+                    warnings.append("OCR was used on low-text pages â€” verify numbers and clauses before approving.")
             except Exception:
                 pass
 
@@ -288,7 +288,7 @@ def commit_url_preview(
                 ).fetchone()
                 if existing and existing.get("status") in ("committing", "committed"):
                     raise PreviewStateError("This preview has already been committed.", status_code=409)
-                raise PreviewStateError("Preview expired — click Re-fetch to load a fresh copy.", status_code=410)
+                raise PreviewStateError("Preview expired â€” click Re-fetch to load a fresh copy.", status_code=410)
 
     try:
         ws_row = pg_service.query_one(
@@ -316,7 +316,7 @@ def commit_url_preview(
         md_src = claimed.get("markdown_path") or ""
         raw_src = claimed.get("raw_path") or ""
         if not md_src or not os.path.exists(md_src):
-            raise PreviewStateError("Preview snapshot missing — click Re-fetch to load a fresh copy.", status_code=410)
+            raise PreviewStateError("Preview snapshot missing â€” click Re-fetch to load a fresh copy.", status_code=410)
 
         with open(md_src, "r", encoding="utf-8", errors="replace") as f:
             text = f.read()
@@ -369,7 +369,7 @@ def commit_url_preview(
                         "judul, nomor, sektor, status, filename, doc_category, visibility, "
                         "user_id, report_id, embedding, sparse_legacy) "
                         "VALUES (%s, NULL, %s, %s, 'INTERNAL', 'Dokumen Internal', %s, %s, 'Internal', "
-                        "'Internal', %s, 'url_import', 'private', %s, %s, %s::vector, FALSE)",
+                        "'Internal', %s, 'url_import', 'private', %s, %s, %s::halfvec, FALSE)",
                         (
                             cid,
                             chunk_data["text"],
@@ -389,7 +389,7 @@ def commit_url_preview(
                          source_url_sanitized, normalized_url_hash, file_sha256, local_path,
                          markdown_path, format, stats_json, portal_label, legal_status_snapshot,
                          status, fetched_at, last_verified_at)
-                    VALUES (%s, %s, %s, 'url', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, 'Internal · URL', 'active', NOW(), NOW())
+                    VALUES (%s, %s, %s, 'url', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, 'Internal Â· URL', 'active', NOW(), NOW())
                     """,
                     (
                         ref_id,

@@ -10,8 +10,12 @@ import json
 import re
 import time
 import base64
+import threading
+import contextvars
+from contextlib import contextmanager
 import requests
 from typing import Optional
+from urllib.parse import urlparse
 from fastapi import HTTPException
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -27,6 +31,31 @@ LLM_MODEL    = os.getenv("LLM_MODEL", "llama-4-maverick-instruct")
 VLM_MODEL    = os.getenv("LLM_MODEL", "llama-4-maverick-instruct")
 LLM_MAX_ATTEMPTS = int(os.getenv("LLM_MAX_ATTEMPTS") or os.getenv("GLM_MAX_ATTEMPTS", "5"))
 LLM_RETRY_BACKOFF_BASE = float(os.getenv("LLM_RETRY_BACKOFF_BASE") or os.getenv("GLM_RETRY_BACKOFF_BASE", "0.8"))
+LLM_MAX_CONCURRENCY = max(1, int(os.getenv("LLM_MAX_CONCURRENCY", "16")))
+_llm_semaphore = threading.BoundedSemaphore(LLM_MAX_CONCURRENCY)
+
+_llm_usage_var: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "llm_usage_accumulator", default=None
+)
+
+
+@contextmanager
+def track_llm_usage():
+    """Accumulate tokens_used, latency_ms, and model_name across LLM calls in this context."""
+    usage = {"model_name": LLM_MODEL, "tokens_used": 0, "latency_ms": 0}
+    token = _llm_usage_var.set(usage)
+    try:
+        yield usage
+    finally:
+        _llm_usage_var.reset(token)
+
+
+def _record_usage(model_name: str, tokens: int, latency_ms: int) -> None:
+    acc = _llm_usage_var.get()
+    if acc is not None:
+        acc["model_name"] = model_name or acc.get("model_name") or LLM_MODEL
+        acc["tokens_used"] = int(acc.get("tokens_used", 0)) + int(tokens or 0)
+        acc["latency_ms"] = int(acc.get("latency_ms", 0)) + int(latency_ms or 0)
 
 if not API_BASE_URL or not API_KEY:
     print("[WARNING] MODEL_BASE_URL or MODEL_API_KEY is not set in .env — LLM calls will fail.")
@@ -41,6 +70,55 @@ GENERIC_LLM_ERROR_MESSAGE = (
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
+def is_tls_verify_enabled() -> bool:
+    """Return True unless LLM_TLS_VERIFY is explicitly set to false/0/no."""
+    raw = os.getenv("LLM_TLS_VERIFY", "true").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def get_allowed_hosts() -> set[str]:
+    """Return lowercase set of allowed outbound LLM hostnames from LLM_ALLOWED_HOSTS."""
+    raw = os.getenv("LLM_ALLOWED_HOSTS", "").strip()
+    if not raw:
+        return set()
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
+
+
+def is_no_training_mode() -> bool:
+    """Return True when LLM_NO_TRAINING_MODE is enabled."""
+    return os.getenv("LLM_NO_TRAINING_MODE", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _validate_egress_url(url: str) -> None:
+    """Enforce LLM_ALLOWED_HOSTS allowlist when configured (Case 24)."""
+    allowed = get_allowed_hosts()
+    if not allowed:
+        return
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host not in allowed:
+        try:
+            from services.db_service import log_audit
+            log_audit(
+                user_id="system",
+                action_type="EGRESS_BLOCKED",
+                resource_id=host or url[:80],
+                details=f"Blocked outbound LLM request to unapproved host '{host}'",
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=403,
+            detail=f"Outbound LLM host '{host}' is not in LLM_ALLOWED_HOSTS.",
+        )
+
+
+def reset_llm_session() -> None:
+    """Reset cached HTTP session (used when TLS config changes or in tests)."""
+    global _llm_session
+    _llm_session = None
+
+
 def get_llm_session() -> requests.Session:
     """Build a reusable HTTP session with connect-level retries only (read/status
     retries are managed once by call_llm / call_llm_vision to avoid 3x5=15
@@ -48,9 +126,15 @@ def get_llm_session() -> requests.Session:
     global _llm_session
     if _llm_session is None:
         session = requests.Session()
-        import urllib3
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        session.verify = False
+        ca_bundle = os.getenv("LLM_CA_BUNDLE", "").strip()
+        if ca_bundle:
+            session.verify = ca_bundle
+        else:
+            tls_verify = is_tls_verify_enabled()
+            session.verify = tls_verify
+            if not tls_verify:
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
         retry_cfg = Retry(
             total=2,
@@ -100,6 +184,9 @@ def extract_json(raw: str):
     pre-existing `except json.JSONDecodeError` handlers at call sites keep
     working unchanged.
     """
+    if not raw or not isinstance(raw, str):
+        raise json.JSONDecodeError(
+            "empty or non-string LLM response", "" if raw is None else str(raw), 0)
     text = re.sub(r'```json|```', '', raw).strip()
     try:
         return json.loads(text)
@@ -129,6 +216,7 @@ def call_llm(
     timeout: int = 90,
     max_attempts: Optional[int] = None,
     max_tokens: Optional[int] = None,
+    thinking: Optional[bool] = None,
 ) -> str:
     """
     Unified LLM API caller (OpenAI-compatible).
@@ -140,6 +228,8 @@ def call_llm(
     else:
         url = f"{API_BASE_URL}/chat/completions"
 
+    _validate_egress_url(url)
+
     print(f"DEBUG: Calling LLM at URL: {url}")
     print(f"DEBUG: Model: {LLM_MODEL}")
     print(f"DEBUG: API Key configured: {'Yes' if API_KEY else 'No (EMPTY)'}")
@@ -148,6 +238,9 @@ def call_llm(
         "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json"
     }
+    if is_no_training_mode():
+        headers["X-No-Training"] = "true"
+        headers["X-Zero-Data-Retention"] = "true"
     payload: dict = {
         "model": LLM_MODEL,
         "messages": messages,
@@ -156,6 +249,8 @@ def call_llm(
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
+    if thinking is False:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
 
     attempts = max(1, max_attempts if max_attempts is not None else LLM_MAX_ATTEMPTS)
     last_error: Exception | None = None
@@ -165,7 +260,8 @@ def call_llm(
         try:
             start_time = time.time()
             # Tuple timeout: (connect_timeout, read_timeout)
-            resp = session.post(url, json=payload, headers=headers, timeout=(15, timeout))
+            with _llm_semaphore:
+                resp = session.post(url, json=payload, headers=headers, timeout=(15, timeout))
             latency_ms = int((time.time() - start_time) * 1000)
 
             if not resp.ok:
@@ -183,6 +279,7 @@ def call_llm(
             data = resp.json()
             tokens = data.get("usage", {}).get("total_tokens", 0)
             cost = (tokens / 1000.0) * 0.001
+            _record_usage(data.get("model") or LLM_MODEL, tokens, latency_ms)
             try:
                 pg_service.execute(
                     "INSERT INTO llm_metrics (endpoint, tokens_used, latency_ms, cost_estimate) "
@@ -191,7 +288,11 @@ def call_llm(
                 )
             except Exception:
                 pass
-            return data["choices"][0]["message"]["content"]
+            msg = data["choices"][0]["message"]
+            content = msg.get("content")
+            if content is None:
+                content = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            return content
         except HTTPException:
             raise
         except requests.exceptions.RequestException as e:
@@ -233,10 +334,15 @@ def call_llm_vision(image_b64: str, prompt: str, timeout: int = 90, mime_type: s
     else:
         url = f"{API_BASE_URL}/chat/completions"
 
+    _validate_egress_url(url)
+
     headers = {
         "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json"
     }
+    if is_no_training_mode():
+        headers["X-No-Training"] = "true"
+        headers["X-Zero-Data-Retention"] = "true"
     payload = {
         "model": VLM_MODEL,
         "messages": [{
@@ -266,6 +372,7 @@ def call_llm_vision(image_b64: str, prompt: str, timeout: int = 90, mime_type: s
             data = resp.json()
             tokens = data.get("usage", {}).get("total_tokens", 0)
             cost = (tokens / 1000.0) * 0.001
+            _record_usage(data.get("model") or VLM_MODEL, tokens, latency_ms)
             try:
                 pg_service.execute(
                     "INSERT INTO llm_metrics (endpoint, tokens_used, latency_ms, cost_estimate) "
@@ -274,7 +381,11 @@ def call_llm_vision(image_b64: str, prompt: str, timeout: int = 90, mime_type: s
                 )
             except Exception:
                 pass
-            return data["choices"][0]["message"]["content"]
+            msg = data["choices"][0]["message"]
+            content = msg.get("content")
+            if content is None:
+                content = msg.get("reasoning_content") or msg.get("reasoning") or ""
+            return content
         if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < attempts:
             time.sleep(LLM_RETRY_BACKOFF_BASE * attempt)
             continue

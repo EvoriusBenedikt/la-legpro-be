@@ -108,7 +108,7 @@ def _ingest_pdf_for_regulation(reg_id: int, item: dict, local_path: str) -> int:
                     "INSERT INTO chunks (id, doc_id, text, window_context, domain, jenis, "
                     "judul, nomor, sektor, status, filename, doc_category, visibility, "
                     "user_id, embedding, sparse_legacy) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'public', NULL, %s::vector, FALSE) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'public', NULL, %s::halfvec, FALSE) "
                     "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
                     "window_context = EXCLUDED.window_context, embedding = EXCLUDED.embedding",
                     (

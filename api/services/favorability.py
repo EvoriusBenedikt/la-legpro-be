@@ -298,14 +298,17 @@ def sweep(results: list[dict], doc_type: str, pihak_kita: str,
 
     def _run_batch(batch: list[dict]) -> int:
         try:
+            call_kwargs = {"temperature": 0.1, "timeout": 20}
+            if call is None:
+                call_kwargs["max_attempts"] = 2
+                call_kwargs["thinking"] = False
             raw = caller(
                 [{"role": "user",
                   "content": build_sweep_prompt(
                       batch, doc_type, pihak_kita, peran_kita,
                       doc_outline=doc_outline, rules_block=rules_block,
                   )}],
-                temperature=0.1,
-                timeout=90,
+                **call_kwargs,
             )
             ans = extract_json(raw)
         except Exception as e:  # network / parse: keep the neutral placeholders

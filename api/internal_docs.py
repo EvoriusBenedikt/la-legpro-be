@@ -13,7 +13,7 @@ from services.embed_service import embed_documents
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(BASE_DIR, "parser"))
 from pdf_parser import LegalChunker
-from services.rag_service import extract_text_hybrid
+from services.rag_service import extract_page_range, extract_text_hybrid
 
 PDFS_DIR = os.path.join(BASE_DIR, "data", "pdfs")
 
@@ -21,7 +21,7 @@ router = APIRouter()
 
 # B3: a workspace id is a compliance_history report id (UUID string). Validate at
 # the trust boundary: optional, but if present it must look like a report id. We
-# do NOT verify it exists/belongs to the user — report_id only NARROWS this
+# do NOT verify it exists/belongs to the user â€” report_id only NARROWS this
 # user's own private chunks (subtractive), so a bogus value can only fail to
 # match, never widen access. Cheap and decoupled, like rag_sources._valid_source_ref.
 _REPORT_ID_RE = re.compile(r"^[0-9a-fA-F-]{1,64}$")   # UUID-ish; bounded length
@@ -36,19 +36,76 @@ _ALLOWED_REF_EXTS = {".pdf", ".docx", ".pptx"}
 
 def _extract_docx_text(file_path: str) -> str:
     import docx
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
     doc = docx.Document(file_path)
     parts: list[str] = []
-    for p in doc.paragraphs:
+
+    # Include non-empty section headers (deduplicated)
+    seen_hf: set[str] = set()
+    for section in doc.sections:
+        for hp in section.header.paragraphs:
+            htxt = (hp.text or "").strip()
+            if htxt and htxt not in seen_hf:
+                seen_hf.add(htxt)
+                parts.append(f"[Header: {htxt}]")
+
+    def _format_paragraph(p: Paragraph) -> str:
         txt = (p.text or "").strip()
-        if txt:
-            parts.append(txt)
-    for table in doc.tables:
+        if not txt:
+            return ""
+        style_name = (getattr(p.style, "name", "") or "").lower()
+        if style_name.startswith("heading"):
+            lvl = 1
+            for ch in style_name.split():
+                if ch.isdigit():
+                    lvl = max(1, min(4, int(ch)))
+                    break
+            return f"{'#' * lvl} {txt}"
+        # Check nested list/numbering level (w:numPr -> w:ilvl)
+        pPr = p._p.pPr
+        if pPr is not None:
+            numPr = pPr.find(qn("w:numPr"))
+            if numPr is not None:
+                ilvl_el = numPr.find(qn("w:ilvl"))
+                ilvl = int(ilvl_el.get(qn("w:val"), "0")) if ilvl_el is not None else 0
+                indent = "  " * max(0, ilvl)
+                return f"{indent}- {txt}"
+        return txt
+
+    def _format_table(table: Table) -> str:
+        rows_data: list[list[str]] = []
         for row in table.rows:
-            row_cells = [c.text.strip() for c in row.cells if c.text and c.text.strip()]
-            if row_cells:
-                parts.append(" | ".join(row_cells))
-    return "\n".join(parts)
+            cells = [re.sub(r"\s+", " ", (c.text or "")).strip().replace("|", "\\|") for c in row.cells]
+            if any(cells):
+                rows_data.append(cells)
+        if not rows_data:
+            return ""
+        col_count = max(len(r) for r in rows_data)
+        norm = [r + [""] * (col_count - len(r)) for r in rows_data]
+        md = [
+            "| " + " | ".join(norm[0]) + " |",
+            "| " + " | ".join(["---"] * col_count) + " |",
+        ]
+        for r in norm[1:]:
+            md.append("| " + " | ".join(r) + " |")
+        return "\n".join(md)
+
+    # Iterate body children in exact document order so tables stay inline
+    for child in doc.element.body.iterchildren():
+        tag = child.tag.split("}")[-1]
+        if tag == "p":
+            formatted = _format_paragraph(Paragraph(child, doc))
+            if formatted:
+                parts.append(formatted)
+        elif tag == "tbl":
+            formatted_tbl = _format_table(Table(child, doc))
+            if formatted_tbl:
+                parts.append(formatted_tbl)
+
+    return "\n\n".join(parts)
 
 
 def _extract_pptx_text(file_path: str) -> str:
@@ -129,6 +186,9 @@ def upload_internal_doc(
     file: UploadFile = File(...),
     report_id: str | None = Form(None),
     replace: bool = Form(False),
+    doc_hierarchy: str | None = Form(None),
+    doc_status: str | None = Form(None),
+    effective_date: str | None = Form(None),
     current_user: dict = Depends(get_current_user),
 ):
     safe_name = os.path.basename(file.filename or "")
@@ -186,17 +246,54 @@ def upload_internal_doc(
                         "AND doc_id IS NULL AND id LIKE %s",
                         (str(current_user["id"]), f"internal_{old_uid}_%"),
                     )
-            for chunk_id, text, window, emb in zip(ids, texts, windows, embeddings):
+                    import glob
+                    for old_file in glob.glob(os.path.join(PDFS_DIR, f"internal_{old_uid}_*")):
+                        if os.path.isfile(old_file):
+                            os.remove(old_file)
+            running_page = None
+            for c_data, chunk_id, text, window, emb in zip(chunks, ids, texts, windows, embeddings):
+                meta = c_data.get("metadata") or {}
+                p_start, p_end, running_page = extract_page_range(text, running_page)
+                pasal_num = meta.get("pasal_number")
+                sec_path = meta.get("section_path")
                 conn.execute(
                     "INSERT INTO chunks (id, doc_id, text, window_context, jenis, nomor, "
-                    "sektor, judul, visibility, user_id, report_id, embedding, sparse_legacy) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, FALSE) "
+                    "sektor, judul, visibility, user_id, report_id, page_start, page_end, "
+                    "pasal_number, section_path, embedding, sparse_legacy) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, FALSE) "
                     "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
                     "window_context = EXCLUDED.window_context, "
+                    "page_start = EXCLUDED.page_start, page_end = EXCLUDED.page_end, "
+                    "pasal_number = EXCLUDED.pasal_number, section_path = EXCLUDED.section_path, "
                     "embedding = EXCLUDED.embedding, report_id = EXCLUDED.report_id",
                     (chunk_id, None, text, window, "Dokumen Internal", file.filename,
                      "Internal", file.filename, "private", str(current_user["id"]),
-                     report_id, emb))
+                     report_id, p_start, p_end, pasal_num, sec_path, emb))
+
+        if any(v is not None and str(v).strip() != "" for v in (doc_hierarchy, doc_status, effective_date)):
+            try:
+                pg_service.execute(
+                    "INSERT INTO workspace_references "
+                    "(id, report_id, user_id, source_type, upload_id, title, doc_hierarchy, doc_status, effective_date) "
+                    "VALUES (%s, %s, %s, 'internal_upload', %s, %s, %s, %s, NULLIF(%s, '')::date) "
+                    "ON CONFLICT (id) DO UPDATE SET "
+                    "doc_hierarchy = COALESCE(EXCLUDED.doc_hierarchy, workspace_references.doc_hierarchy), "
+                    "doc_status = COALESCE(EXCLUDED.doc_status, workspace_references.doc_status), "
+                    "effective_date = COALESCE(EXCLUDED.effective_date, workspace_references.effective_date), "
+                    "updated_at = NOW()",
+                    (
+                        f"internal_{upload_id}",
+                        report_id or "",
+                        str(current_user["id"]),
+                        upload_id,
+                        safe_name,
+                        doc_hierarchy,
+                        doc_status or "berlaku",
+                        effective_date or "",
+                    ),
+                )
+            except Exception as meta_err:
+                print(f"[InternalDocs] Optional policy metadata persist skipped: {meta_err}")
         
         if report_id:
             import threading
@@ -213,13 +310,14 @@ def upload_internal_doc(
         return {"status": "success", "message": f"Successfully ingested {len(chunks)} chunks.", "filename": file.filename}
         
     except HTTPException:
-        raise
-    except Exception as e:
-        print(f"Error ingesting internal doc: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+        raise
+    except Exception as e:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        print(f"Error ingesting internal doc: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.delete("/upload-internal/{upload_id}")
@@ -271,6 +369,10 @@ def delete_internal_doc(
                         os.remove(lp)
             except Exception:
                 pass
+            import glob
+            for ref_file in glob.glob(os.path.join(PDFS_DIR, f"internal_{upload_id.lower()}_*")):
+                if os.path.isfile(ref_file):
+                    os.remove(ref_file)
 
     if affected_rows:
         from services import kb_sync

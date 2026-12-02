@@ -33,7 +33,7 @@ except ImportError:
 # notebook detail page previews it. Storage is id-derived (report_id + the
 # extension of the stored filename) so no schema change is needed. NOTE:
 # files live in the backend container's data dir (same data/pdfs root); a
-# container recreate without a volume/backup drops them — the preview then
+# container recreate without a volume/backup drops them â€” the preview then
 # falls back to the summary card.
 
 # Migration M3 (cutover): chat/compliance persistence moved from users.db to
@@ -173,7 +173,7 @@ def _ingest_report_clauses(report_id: str, filename: str, results: dict, user_id
                     conn.execute(
                         "INSERT INTO chunks (id, doc_id, text, domain, jenis, judul, nomor, "
                         "sektor, status, filename, visibility, user_id, embedding, sparse_legacy) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, FALSE) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::halfvec, FALSE) "
                         "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
                         "embedding = EXCLUDED.embedding",
                         (chunk_id, meta["doc_id"], text, meta["domain"], meta["jenis"],
@@ -191,7 +191,7 @@ def save_compliance_report(req: ComplianceReportSave, current_user: dict = Depen
 
     # Notebook membership: an upload started inside a notebook passes its
     # notebook id (owner-checked); anything else roots its own notebook.
-    # Migration 017: an empty workspace mints its own row in `notebooks` —
+    # Migration 017: an empty workspace mints its own row in `notebooks` â€”
     # the first document joins it under that SAME id, which stays the
     # workspace's identity afterwards.
     if req.notebook_id:
@@ -557,7 +557,7 @@ def get_draft_comparison(report_id: str, current_user: dict = Depends(get_curren
 
     A draft is an uploaded file (2026-11-11 decision): rounds of the same
     contract are sibling rows sharing notebook_id, oldest first. Only the
-    compact fields the comparison view needs are returned — supporting
+    compact fields the comparison view needs are returned â€” supporting
     regulation bodies are dropped, since they are the bulk of results_json.
 
     Matching lives in services.draft_compare (pure, unit-tested).
@@ -620,7 +620,7 @@ def get_compliance_report_detail(report_id: str, current_user: dict = Depends(ge
     # The workspace trail (Beranda > notebook > document) needs the owning
     # notebook's display name: the notebook row's company, falling back to
     # its file name (same rule the notebook page uses). For a ROOT document
-    # the notebook row IS the row itself — its name still belongs in the
+    # the notebook row IS the row itself â€” its name still belongs in the
     # trail (user example: Home > QA Pratinjau Berkas > qa-uji-pratinjau.pdf).
     notebook_name = None
     if row["notebook_id"]:
@@ -631,7 +631,7 @@ def get_compliance_report_detail(report_id: str, current_user: dict = Depends(ge
             notebook_name = nb["company_name"] or nb["filename"]
         else:
             # Migration 017: an empty-minted workspace's id lives only in the
-            # notebooks table (never as a document id) — the name comes from
+            # notebooks table (never as a document id) â€” the name comes from
             # there.
             ws = pg_service.query_one(
                 "SELECT name FROM notebooks WHERE id = %s", (row["notebook_id"],))
@@ -823,7 +823,7 @@ async def save_compliance_report_file(
     """Persist the analyzed source file so the notebook preview can render
     it. Called by the frontend right after the report row is saved (the
     analyze endpoint deleted its temp copy). Failure is non-fatal for the
-    upload flow — the preview falls back to the summary card."""
+    upload flow â€” the preview falls back to the summary card."""
     row = pg_service.query_one(
         "SELECT id, filename FROM compliance_history WHERE id = %s AND (user_id = %s OR EXISTS ("
         "  SELECT 1 FROM workspace_collaborators wc WHERE wc.notebook_id = COALESCE(compliance_history.notebook_id, compliance_history.id) AND wc.user_id = %s"
@@ -943,6 +943,16 @@ def update_compliance_report(report_id: str, req: ComplianceReportUpdate, curren
             pg_service.execute(
                 "UPDATE compliance_history SET review_status = %s WHERE id = %s AND user_id = %s",
                 (status_val, report_id, current_user["id"]))
+            try:
+                from services.db_service import log_audit
+                log_audit(
+                    user_id=current_user["id"],
+                    action_type="REVIEW_STATUS_CHANGED",
+                    resource_id=report_id,
+                    details=f"review_status={status_val}",
+                )
+            except Exception:
+                pass
 
     pg_service.execute(
         "UPDATE compliance_history SET filename = %s, company_name = %s, expiration_date = %s "
@@ -1019,6 +1029,90 @@ def delete_compliance_report(report_id: str, cascade: Optional[bool] = None, cur
     should_cascade = cascade if cascade is not None else True
     is_root = bool(row["notebook_id"]) and row["notebook_id"] == row["id"]
 
+    def _purge_workspace_bundle(doomed_pairs: list[tuple[str, str]], delete_notebook_id: Optional[str] = None) -> tuple[int, int]:
+        doomed_ids = [str(d[0]) for d in doomed_pairs]
+        purged_chunks = 0
+        purged_files = 0
+        ref_files: list[str] = []
+
+        with pg_service.get_conn() as conn:
+            with conn.transaction():
+                try:
+                    ref_rows = conn.execute(
+                        "SELECT upload_id, local_path FROM workspace_references "
+                        "WHERE report_id = ANY(%s) AND user_id = %s",
+                        (doomed_ids, str(current_user["id"])),
+                    ).fetchall()
+                    for rr in ref_rows:
+                        if rr.get("local_path"):
+                            ref_files.append(rr["local_path"])
+                except Exception:
+                    pass
+
+                cur_c = conn.execute(
+                    "DELETE FROM chunks WHERE visibility = 'private' AND user_id = %s::text AND report_id = ANY(%s)",
+                    (str(current_user["id"]), doomed_ids),
+                )
+                purged_chunks = int(getattr(cur_c, "rowcount", 0) or 0)
+
+                for stmt, params in (
+                    ("DELETE FROM workspace_references WHERE report_id = ANY(%s) AND user_id = %s",
+                     (doomed_ids, str(current_user["id"]))),
+                    ("DELETE FROM document_editor_comments WHERE report_id = ANY(%s)", (doomed_ids,)),
+                    ("DELETE FROM document_editor_versions WHERE report_id = ANY(%s)", (doomed_ids,)),
+                    ("DELETE FROM document_editor_drafts WHERE report_id = ANY(%s)", (doomed_ids,)),
+                    ("DELETE FROM rag_source_exclusions WHERE user_id = %s AND source_ref = ANY(%s)",
+                     (str(current_user["id"]), doomed_ids)),
+                ):
+                    try:
+                        conn.execute(stmt, params)
+                    except Exception:
+                        pass
+
+                if delete_notebook_id:
+                    conn.execute(
+                        "DELETE FROM compliance_history WHERE notebook_id = %s AND user_id = %s",
+                        (delete_notebook_id, current_user["id"]),
+                    )
+                    conn.execute(
+                        "DELETE FROM notebooks WHERE id = %s AND user_id = %s",
+                        (delete_notebook_id, current_user["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM compliance_history WHERE id = ANY(%s) AND user_id = %s",
+                        (doomed_ids, current_user["id"]),
+                    )
+
+        for doc_id, filename in doomed_pairs:
+            try:
+                target = _contract_file_path(doc_id, filename)
+                if os.path.exists(target):
+                    os.remove(target)
+                    purged_files += 1
+            except OSError:
+                logging.getLogger(__name__).exception("removing stored source file failed (report %s)", doc_id)
+
+        for rf in ref_files:
+            try:
+                if rf and os.path.exists(rf):
+                    os.remove(rf)
+                    purged_files += 1
+            except OSError:
+                logging.getLogger(__name__).exception("removing workspace ref file failed (%s)", rf)
+
+        try:
+            from services.db_service import log_audit
+            log_audit(
+                user_id=current_user["id"],
+                action_type="PURGE_WORKSPACE_DATA",
+                resource_id=report_id,
+                details=f"reports={doomed_ids}, purged_chunks={purged_chunks}, purged_files={purged_files}",
+            )
+        except Exception:
+            pass
+        return purged_chunks, purged_files
+
     if not should_cascade:
         # Single-document delete from inside a workspace
         if is_root:
@@ -1028,17 +1122,8 @@ def delete_compliance_report(report_id: str, cascade: Optional[bool] = None, cur
                 pg_service.execute(
                     "INSERT INTO notebooks (id, user_id, name) VALUES (%s, %s, %s)",
                     (row["id"], current_user["id"], nb_name))
-        try:
-            target = _contract_file_path(row["id"], row["filename"])
-            if os.path.exists(target):
-                os.remove(target)
-        except OSError:
-            logging.getLogger(__name__).exception("removing stored source file failed (report %s)", row["id"])
-
-        pg_service.execute(
-            "DELETE FROM compliance_history WHERE id = %s AND user_id = %s",
-            (report_id, current_user["id"]))
-        return {"status": "deleted"}
+        purged_chunks, purged_files = _purge_workspace_bundle([(row["id"], row["filename"])])
+        return {"status": "deleted", "purged_chunks": purged_chunks, "purged_files": purged_files}
 
     # Notebook cascade (migration 014 semantics): deleting the notebook's
     # root document deletes the whole notebook, bundled files included.
@@ -1051,28 +1136,10 @@ def delete_compliance_report(report_id: str, cascade: Optional[bool] = None, cur
             (row["id"], current_user["id"], row["id"]))
         doomed.extend((c["id"], c["filename"]) for c in children)
 
-    # NOTE: same as the legacy behaviour, ingested clause chunks are NOT
-    # removed when a report is deleted. Stored source files (phase-2b
-    # preview persistence) ARE removed — a dangling file has no owner.
-    for doc_id, filename in doomed:
-        try:
-            target = _contract_file_path(doc_id, filename)
-            if os.path.exists(target):
-                os.remove(target)
-        except OSError:
-            logging.getLogger(__name__).exception("removing stored source file failed (report %s)", doc_id)
-    if is_root:
-        pg_service.execute(
-            "DELETE FROM compliance_history WHERE notebook_id = %s AND user_id = %s",
-            (row["id"], current_user["id"]))
-        pg_service.execute(
-            "DELETE FROM notebooks WHERE id = %s AND user_id = %s",
-            (row["id"], current_user["id"]))
-    else:
-        pg_service.execute(
-            "DELETE FROM compliance_history WHERE id = %s AND user_id = %s",
-            (report_id, current_user["id"]))
-    return {"status": "deleted"}
+    purged_chunks, purged_files = _purge_workspace_bundle(
+        doomed, delete_notebook_id=row["id"] if is_root else None
+    )
+    return {"status": "deleted", "purged_chunks": purged_chunks, "purged_files": purged_files}
 
 @router.post("/trigger-compliance-alerts")
 def test_alerts(current_user: dict = Depends(get_current_user)):

@@ -1,6 +1,7 @@
 """Canonical identifier normalization, legal status mapping, and cross-portal deduplication."""
 from __future__ import annotations
 
+from datetime import date, datetime
 import json
 import re
 from typing import Optional
@@ -21,10 +22,16 @@ _JENIS_MAP = {
     "INPRES": "INPRES",
     "PERATURAN OTORITAS JASA KEUANGAN": "POJK",
     "POJK": "POJK",
+    "PERATURAN ANGGOTA DEWAN KOMISIONER": "PADK",
+    "PADK": "PADK",
     "SURAT EDARAN OTORITAS JASA KEUANGAN": "SEOJK",
     "SEOJK": "SEOJK",
     "PERATURAN BANK INDONESIA": "PBI",
     "PBI": "PBI",
+    "PERATURAN ANGGOTA DEWAN GUBERNUR": "PADG",
+    "PADG": "PADG",
+    "SURAT EDARAN BANK INDONESIA": "SEBI",
+    "SEBI": "SEBI",
     "PERATURAN MENTERI KEUANGAN": "PMK",
     "PMK": "PMK",
     "KEPUTUSAN MENTERI KEUANGAN": "KMK",
@@ -98,6 +105,8 @@ def build_canonical_key(jenis: str | None, nomor: str | None, tahun: Optional[in
 
 def normalize_legal_status(raw: str | None) -> str:
     txt = (raw or "").strip().lower()
+    if any(k in txt for k in ("belum berlaku", "belum efektif", "not yet effective", "akan berlaku")):
+        return "belum_berlaku"
     if any(k in txt for k in ("dicabut sebagian", "mencabut sebagian", "partially repealed")):
         return "dicabut_sebagian"
     if any(k in txt for k in ("dicabut", "tidak berlaku", "repealed")):
@@ -107,6 +116,44 @@ def normalize_legal_status(raw: str | None) -> str:
     if any(k in txt for k in ("berlaku", "aktif", "active")):
         return "berlaku"
     return "berlaku" if not txt else "unknown"
+
+
+def _parse_date_value(val: date | datetime | str | None) -> Optional[date]:
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    txt = str(val).strip()
+    if not txt:
+        return None
+    try:
+        return date.fromisoformat(txt[:10])
+    except ValueError:
+        return None
+
+
+def resolve_effective_status(
+    legal_status: str | None,
+    effective_date: date | datetime | str | None,
+    today: date | None = None,
+) -> str:
+    """Resolve effective regulation status taking future effective_date into account."""
+    known = {"berlaku", "belum_berlaku", "diubah", "dicabut_sebagian", "dicabut"}
+    raw_norm = (legal_status or "").strip().lower()
+    if raw_norm in known:
+        norm_status = raw_norm
+    else:
+        norm_status = normalize_legal_status(legal_status)
+
+    eff_date = _parse_date_value(effective_date)
+    ref_today = today or date.today()
+    if norm_status == "belum_berlaku" or (
+        norm_status in ("berlaku", "") and eff_date is not None and eff_date > ref_today
+    ):
+        return "belum_berlaku"
+    return norm_status or "berlaku"
 
 
 def merge_or_replace_regulation(conn, item: dict, on_duplicate: str = "skip") -> tuple[str, int, bool]:
@@ -125,6 +172,7 @@ def merge_or_replace_regulation(conn, item: dict, on_duplicate: str = "skip") ->
     download_url = item.get("download_url") or ""
     legal_status = normalize_legal_status(item.get("legal_status") or item.get("status"))
     display_status = {
+        "belum_berlaku": "Belum Berlaku",
         "dicabut": "Dicabut",
         "dicabut_sebagian": "Dicabut Sebagian",
         "diubah": "Diubah",

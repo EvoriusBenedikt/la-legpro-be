@@ -289,7 +289,8 @@ async def recommend_playbook_categories(
         except Exception as e:
             print(f"[CustomRules] recommend-categories parse warning: {e}")
 
-    recommended = custom_rules.recommend_categories_for_document(text, rules)
+    from fastapi.concurrency import run_in_threadpool
+    recommended = await run_in_threadpool(custom_rules.recommend_categories_for_document, text, rules)
     return {"categories": recommended, "total_active_rules": len(rules)}
 
 

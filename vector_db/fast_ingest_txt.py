@@ -38,7 +38,7 @@ INSERT_CHUNK = (
     "judul, nomor, sektor, status, filename, doc_category, visibility, "
     "user_id, embedding, sparse_legacy) "
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-    "%s::vector, FALSE) "
+    "%s::halfvec, FALSE) "
     "ON CONFLICT (id) DO NOTHING"
 )
 
@@ -62,7 +62,7 @@ def main():
     indexed_ids = {r["doc_id"] for r in rows}
     print(f"Already indexed: {len(indexed_ids)} doc_ids")
 
-    # ── Fetch only .txt rows from public.regulations ────────────────────────
+    # â”€â”€ Fetch only .txt rows from public.regulations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     # (DISTINCT ON replaces the legacy SQLite `GROUP BY local_path` de-dup.)
     rows = pg_service.query(
         "SELECT DISTINCT ON (local_path) id, domain, judul, nomor, jenis, "

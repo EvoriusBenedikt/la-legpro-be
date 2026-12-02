@@ -4,8 +4,9 @@ import asyncio, os, re, json
 from typing import List
 from pydantic import BaseModel
 import auth
-from services import pg_service, rate_limit
-from services.llm_client import call_llm
+from services import pg_service, rate_limit, prompt_guard
+from services.llm_client import call_llm, track_llm_usage
+from services.qa_audit_service import persist_chat_turn
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -24,6 +25,7 @@ class ChatRequest(BaseModel):
     report_id: str | None = None   # B3: current workspace; None => no narrowing
     editor_context: dict | None = None  # Live editor status from client
     rag_scope: str = "all"  # "all" | "document_only"
+    session_id: str | None = None
 
 class ChatResponse(BaseModel):
     answer: str
@@ -35,17 +37,31 @@ class ChatResponse(BaseModel):
     action_proposal: dict | None = None
     tool_steps: List[dict] = []
     suggested_actions: List[str] = []
+    session_id: str | None = None
+    message_id: int | None = None
+    audit_id: int | None = None
+    analysis_metadata: dict | None = None
+    policy_analysis: dict | None = None
 
 
 class ExecuteAgentActionRequest(BaseModel):
     approved_patch_ids: List[str] | None = None
 
+
+class QaFeedbackRequest(BaseModel):
+    feedback: str  # "up" | "down"
+    note: str | None = None
+
 def _extract_suggestions_and_clean_answer(raw_answer: str) -> tuple[str, List[str]]:
     """Strip the trailing ---SUGGESTIONS--- block and return (clean_answer, suggestions)."""
-    match = re.search(r"\n*---SUGGESTIONS---\s*(.*)$", raw_answer, re.DOTALL | re.IGNORECASE)
+    match = re.search(
+        r"\n*---SUGGESTIONS---\s*(.*?)(?=\n*---[A-Z]+---|$)",
+        raw_answer,
+        re.DOTALL | re.IGNORECASE,
+    )
     if not match:
         return raw_answer.strip(), []
-    clean_answer = raw_answer[:match.start()].rstrip()
+    clean_answer = (raw_answer[:match.start()] + raw_answer[match.end():]).strip()
     suggestions: List[str] = []
     for line in match.group(1).splitlines():
         item = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip()
@@ -55,6 +71,42 @@ def _extract_suggestions_and_clean_answer(raw_answer: str) -> tuple[str, List[st
         if len(suggestions) >= 3:
             break
     return clean_answer, suggestions
+
+
+def _extract_citations_and_clean_answer(raw_answer: str) -> tuple[str, dict[int, dict]]:
+    """Strip ---CITATIONS--- JSON block and return (clean_answer, {source_index: meta})."""
+    match = re.search(
+        r"\n*---CITATIONS---\s*(.*?)(?=\n*---[A-Z]+---|$)",
+        raw_answer,
+        re.DOTALL | re.IGNORECASE,
+    )
+    if not match:
+        return raw_answer.strip(), {}
+    clean_answer = (raw_answer[:match.start()] + raw_answer[match.end():]).strip()
+    block = re.sub(r"^```(?:json)?\s*|\s*```$", "", match.group(1).strip(), flags=re.IGNORECASE).strip()
+    by_index: dict[int, dict] = {}
+    try:
+        parsed = json.loads(block)
+        if isinstance(parsed, list):
+            for item in parsed:
+                if not isinstance(item, dict):
+                    continue
+                idx = item.get("index")
+                if not isinstance(idx, int):
+                    continue
+                highlights = [
+                    str(h).strip()
+                    for h in (item.get("highlights") or [])
+                    if isinstance(h, str) and h.strip()
+                ][:5]
+                by_index[idx] = {
+                    "clause_or_page": str(item.get("clause_or_page") or "").strip()[:80],
+                    "excerpt": str(item.get("excerpt") or "").strip()[:1200],
+                    "highlights": highlights,
+                }
+    except Exception:
+        pass
+    return clean_answer, by_index
 
 
 def _filter_cited_sources(answer_text: str, sources: List[dict]) -> tuple[str, List[dict]]:
@@ -357,10 +409,73 @@ async def chat_endpoint(
             for pat in _ATTACHMENT_QUESTION_PATTERNS)
     )
     
+    # 0. Classify question topic (keyword fast-path + LLM fallback)
+    from services.topic_classifier import classify_question_topic
+    topic_info = await run_in_threadpool(classify_question_topic, last_user_message)
+    boost_terms = [t.lower() for t in (topic_info.get("boost_terms") or []) if t]
+
     # 1. Retrieve Semantic Context (skip if question is clearly about uploaded attachment)
-    from services.rag_service import retrieve_contexts, list_workspace_references
+    from services import regulation_analysis, policy_impact_service
+    from services.rag_service import retrieve_contexts, get_user_exclusions, list_workspace_references, list_workspace_reference_details
     from services.kg_service import retrieve_graph_contexts
     from services.db_service import log_audit
+
+    # Case 17: Corpus-wide regulatory impact analysis intent hook
+    _impact_intent_re = re.compile(
+        r"(?i)\b(?:identifikasi|petakan|cek|analisis)\b.*\bsop\b.*\b(?:terdampak|dampak|penyesuaian|perubahan\s+regulasi)\b"
+    )
+    if (
+        not is_attachment_focused
+        and req.rag_scope != "document_only"
+        and _impact_intent_re.search(last_user_message or "")
+    ):
+        try:
+            impact_res = await run_in_threadpool(
+                policy_impact_service.run_impact_analysis,
+                prompt_query=last_user_message,
+                user_id=str(current_user.get("id")),
+                report_id=req.report_id,
+            )
+            impacted = impact_res.get("impacted_documents") or []
+            if impacted:
+                rows_md = "\n".join(
+                    f"| {d['document_title']} | {d['internal_section']} | "
+                    f"{'Langsung' if d['impact_type'] == 'direct' else 'Tidak Langsung'} | "
+                    f"{d['current_condition']} | {d['required_changes']} | "
+                    f"{d['revision_priority']} | {d['regulatory_basis']} |"
+                    for d in impacted
+                )
+                impact_answer = (
+                    "### Pemetaan Dampak Perubahan Regulasi terhadap SOP Internal\n\n"
+                    "| Dokumen SOP | Bab/Pasal | Jenis Dampak | Kondisi Saat Ini | Perubahan Diperlukan | Prioritas | Dasar Regulasi |\n"
+                    "|---|---|---|---|---|---|---|\n"
+                    f"{rows_md}\n\n"
+                    f"Total SOP terdampak: **{len(impacted)}** "
+                    f"(Langsung: {impact_res['summary'].get('direct_impact_count', 0)}, "
+                    f"Tidak Langsung: {impact_res['summary'].get('indirect_impact_count', 0)})."
+                )
+                persisted = persist_chat_turn(
+                    current_user=current_user,
+                    flow_type="chat_policy_impact",
+                    session_id=req.session_id,
+                    report_id=req.report_id,
+                    question_text=last_user_message,
+                    answer_text=impact_answer,
+                    sources_json=[],
+                    primary_topic=topic_info.get("primary_topic"),
+                    secondary_topics=topic_info.get("secondary_topics"),
+                    topic_source=topic_info.get("topic_source"),
+                )
+                return ChatResponse(
+                    answer=impact_answer,
+                    sources=[],
+                    session_id=persisted.get("session_id"),
+                    message_id=persisted.get("message_id"),
+                    audit_id=persisted.get("audit_id"),
+                    policy_analysis=impact_res,
+                )
+        except Exception as impact_err:
+            print(f"[Chat] Policy impact intent fallback to standard RAG: {impact_err}")
     # 2026-10-03: retrieval is best-effort. A missing embedder/reranker (a
     # deploy host shipped without data/models made every chat 500 -- see
     # bug_reports.md 2026-10-03) or a vector-store fault must not take down
@@ -368,15 +483,50 @@ async def chat_endpoint(
     # system prompt below forbids fabricated citations and a visible notice
     # is appended to the answer, so the degradation is loud, never silent.
     retrieval_degraded = False
+    reg_plan = None
+    analysis_meta = None
     
     if is_attachment_focused or (req.rag_scope == "document_only" and req.report_id):
         # Skip external knowledge base retrieval when attachment-focused or scoped to this document only
         contexts = []
         graph_context = ""
     else:
+        reg_plan = regulation_analysis.analyze_regulation_query(last_user_message)
+        enriched_query = (
+            f"{last_user_message} ({' '.join(boost_terms[:3])})"
+            if boost_terms and topic_info.get("primary_topic") != "Umum"
+            else last_user_message
+        )
+        _hist_re = re.compile(
+            r"\b(versi\s*(?:1|lama|sebelumnya)|arsip|historis|sebelum\s+diubah|bandingkan\s+dengan\s+.*versi)\b",
+            re.IGNORECASE,
+        )
+        include_historical = bool(_hist_re.search(last_user_message or ""))
         try:
-            contexts = retrieve_contexts(last_user_message, current_user=current_user,
-                                         report_id=req.report_id)
+            retrieve_kwargs = dict(reg_plan.retrieval_opts)
+            if include_historical:
+                retrieve_kwargs["include_historical"] = True
+            contexts = retrieve_contexts(
+                enriched_query,
+                current_user=current_user,
+                report_id=req.report_id,
+                **retrieve_kwargs,
+            )
+            excluded_refs = get_user_exclusions(current_user.get("id"))
+            contexts, analysis_meta = regulation_analysis.enrich_contexts_for_plan(
+                reg_plan,
+                contexts,
+                current_user=current_user,
+                excluded=excluded_refs,
+                query=last_user_message,
+            )
+            if boost_terms and contexts:
+                def _topic_affinity(ctx: dict) -> float:
+                    hay = f"{ctx.get('sektor', '')} {ctx.get('jenis', '')} {ctx.get('judul', '')}".lower()
+                    hits = sum(1 for bt in boost_terms if bt in hay)
+                    base = float(ctx.get("rerank_score") or 0.0)
+                    return base + (0.15 * hits)
+                contexts = sorted(contexts, key=_topic_affinity, reverse=True)
         except Exception as e:
             print(f"Chat retrieval failed, degrading to ungrounded answer: {e}")
             contexts = []
@@ -389,23 +539,87 @@ async def chat_endpoint(
     context_str = ""
     sources_to_return = []
     has_workspace_refs = False
+    user_inj_hits = prompt_guard.detect_injection(last_user_message)
+    if user_inj_hits:
+        prompt_guard.audit_injection_attempt(current_user.get("id"), user_inj_hits, "chat:user_prompt")
+
     for i, c in enumerate(contexts):
         sources_to_return.append({
             "id": c['id'],
+            "doc_id": c.get('doc_id'),
+            "upload_id": c.get('upload_id'),
+            "source_ref": c.get('source_ref'),
             "jenis": c['jenis'],
             "nomor": c['nomor'],
             "sektor": c['sektor'],
             "judul": c['judul'],
             "snippet": c['text'],
             "rerank_score": c.get('rerank_score'),
-            "filename": c.get('filename')
+            "filename": c.get('filename'),
+            "pasal_number": c.get('pasal_number'),
+            "page_start": c.get('page_start'),
+            "page_end": c.get('page_end'),
+            "section_path": c.get('section_path'),
+            "version_label": c.get('version_label'),
+            "effective_date": c.get('effective_date'),
+            "approval_status": c.get('approval_status'),
+            "legal_status": c.get('legal_status'),
+            "promulgation_date": c.get('promulgation_date'),
+            "status_note": c.get('status_note'),
+            "detail_url": c.get('detail_url'),
+            "canonical_key": c.get('canonical_key'),
         })
+        ctx_inj_hits = prompt_guard.detect_injection(c.get('text', ''))
+        if ctx_inj_hits:
+            prompt_guard.audit_injection_attempt(
+                current_user.get("id"), ctx_inj_hits, f"chat:context:{c.get('doc_id') or c.get('id')}"
+            )
+        wrapped_txt = prompt_guard.wrap_untrusted_data(c.get('text', ''), f"SUMBER_{i+1}_{c.get('nomor') or c.get('id')}")
+        p_start = c.get("page_start")
+        p_end = c.get("page_end")
+        page_lbl = ""
+        if p_start and p_end and p_start != p_end:
+            page_lbl = f" | Halaman {p_start}–{p_end}"
+        elif p_start:
+            page_lbl = f" | Halaman {p_start}"
+        pasal_lbl = f" | {c['pasal_number']}" if c.get("pasal_number") else ""
         if c.get("is_workspace_ref"):
             has_workspace_refs = True
             ref_title = c.get("judul") or c.get("nomor") or "Dokumen Referensi"
-            context_str += f"SUMBER [{i+1}] (DOKUMEN REFERENSI INTERNAL WORKSPACE): {c['jenis']} — {ref_title}\nTEKS:\n{c['text']}\n\n"
+            uid = c.get("upload_id")
+            link_lbl = (
+                f" | Tautan: /api/workspaces/{req.report_id}/references/{uid}/file"
+                if req.report_id and uid
+                else ""
+            )
+            context_str += (
+                f"SUMBER [{i+1}] (DOKUMEN REFERENSI INTERNAL WORKSPACE): "
+                f"{c['jenis']} — {ref_title}{pasal_lbl}{page_lbl}{link_lbl}\nTEKS:\n{wrapped_txt}\n\n"
+            )
         else:
-            context_str += f"SUMBER [{i+1}] (REGULASI PUBLIK — BUKAN DOKUMEN INTERNAL): {c['jenis']} Nomor {c['nomor']}\nTEKS:\n{c['text']}\n\n"
+            status_map = {
+                "berlaku": "Berlaku",
+                "belum_berlaku": "Belum Berlaku",
+                "diubah": "Diubah",
+                "dicabut_sebagian": "Dicabut Sebagian",
+                "dicabut": "Dicabut",
+            }
+            st_raw = str(c.get("legal_status") or "berlaku").lower()
+            status_lbl = status_map.get(st_raw, st_raw)
+            eff_dt = c.get("effective_date") or c.get("promulgation_date")
+            date_lbl = f" ({eff_dt})" if eff_dt else ""
+            pub_link = (
+                f"/api/pdf/{c['filename']}"
+                if c.get("filename")
+                else (c.get("detail_url") or "")
+            )
+            pub_link_lbl = f" | Tautan: {pub_link}" if pub_link else ""
+            judul_lbl = f" — {c['judul']}" if c.get("judul") else ""
+            context_str += (
+                f"SUMBER [{i+1}] (REGULASI PUBLIK — BUKAN DOKUMEN INTERNAL): "
+                f"{c['jenis']} Nomor {c['nomor']}{judul_lbl} | Status: {status_lbl}{date_lbl}"
+                f"{pasal_lbl}{page_lbl}{pub_link_lbl}\nTEKS:\n{wrapped_txt}\n\n"
+            )
 
     if graph_context:
         context_str += f"\n{graph_context}\n\n"
@@ -489,10 +703,12 @@ async def chat_endpoint(
     doc_context_str = ""
     doc_meta = None
     workspace_ref_names: list[str] = []
+    workspace_ref_details: list[dict] = []
     target_report_id = (req.report_id or "").strip()
     if target_report_id:
         try:
-            workspace_ref_names = list_workspace_references(current_user["id"], target_report_id)
+            workspace_ref_details = list_workspace_reference_details(current_user["id"], target_report_id)
+            workspace_ref_names = [d["judul"] for d in workspace_ref_details]
         except Exception as e:
             print(f"Failed to list workspace references for report_id={target_report_id}: {e}")
         try:
@@ -657,6 +873,7 @@ async def chat_endpoint(
         )
 
     system_prompt = (
+        prompt_guard.ANTI_INJECTION_DIRECTIVE + "\n\n"
         "You are an expert technology lawyer and contract advisor in Indonesia (Focus: ITE Law, POJK, Civil Code, PDP Law, Human Rights Law). "
         "Anda adalah pakar hukum teknologi dan penasihat kontrak di Indonesia.\n\n"
         f"{lang_rule}\n\n"
@@ -664,7 +881,7 @@ async def chat_endpoint(
         f"{doc_context_str}"
         "STRICT GUIDELINES (WAJIB DIIKUTI):\n"
         "1. ZERO META-LANGUAGE: Never use phrases like 'Based on the provided context'. Treat legal facts as innate knowledge. Answer confidently like a real legal advisor. (Jangan gunakan frasa seperti 'Berdasarkan konteks').\n"
-        "2. CONVERSATIONAL FORMAT: Do not use rigid titles like 'Legal Analysis'. Use a natural, empathetic, and professional flow. Start answers directly with 'Yes', 'No', or 'It depends' (Ya/Tidak/Tergantung). Use short paragraphs, bold text for key terms, and bullet points.\n"
+        "2. CONVERSATIONAL FORMAT: Do not use rigid titles like 'Legal Analysis'. Use a natural, empathetic, and professional flow. For yes/no questions, start directly with 'Yes', 'No', or 'It depends' (Ya/Tidak/Tergantung); for SOP listings, parameter lookups, procedural questions, or compliance comparisons, start directly with a clear answer, structured list, or Markdown table. Use short paragraphs, bold text for key terms, and bullet points.\n"
         "3. STRICT MARKDOWN DISCIPLINE (output is rendered verbatim — sloppy markup is visible to the user):\n"
         "   - Bullets MUST use the exact shape `- **Label**: description` with a real label word. NEVER emit empty emphasis (`****`) or a bullet that is only a marker and a colon.\n"
         "   - NEVER break a line in the middle of a sentence. One blank line between paragraphs, no more.\n"
@@ -677,15 +894,28 @@ async def chat_endpoint(
         "   - When you do cite, end the claim with its marker in square brackets immediately before the closing punctuation, e.g. '... wajib dimuat dalam laporan tahunan [2].'\n"
         "   - Use ONLY markers of sources actually supplied; never invent or renumber a marker.\n"
         "   - When quoting a regulation's number, year, or article that appears in a source, reproduce it EXACTLY as written there — never alter digits, years, or abbreviations.\n\n"
-        "6. NEXT-STEP SUGGESTIONS:\n"
+        "6. CITATION METADATA & NEXT-STEP SUGGESTIONS:\n"
+        "   - If you cited any [n] markers in your answer, append a section starting with the exact line `---CITATIONS---` containing a valid JSON array of objects, one per cited source: "
+        "`[{\"index\": 1, \"clause_or_page\": \"Pasal 2 / Hal. 3\", \"excerpt\": \"exact 1-3 supporting sentences copied verbatim from SUMBER [1]\", \"highlights\": [\"exact key phrase 1\", \"exact key phrase 2\"]}]`. "
+        "Keep `excerpt` verbatim from the source text and `highlights` to 1-3 short exact substrings inside `excerpt`.\n"
         "   - At the very end of your response, after your main answer, append a section starting with the exact line `---SUGGESTIONS---` followed by 2 to 3 short, actionable next-step prompts the user can ask you to do next (written in the same language as your answer, one per line starting with `- `, max 10 words each, no bold/quotes).\n\n"
+        "7. PEDOMAN SOP, KEBIJAKAN INTERNAL & KEPATUHAN REGULASI (WAJIB DIPERHATIKAN):\n"
+        "   - Daftar Dokumen / SOP: Jika pengguna meminta daftar SOP atau kebijakan internal, tampilkan seluruh dokumen relevan yang tersedia beserta ringkasan isi, versi/tahun dokumen (jika tercantum), dan tautan lihat/unduh dari katalog referensi workspace.\n"
+        "   - Ketentuan Teknis & Multi-Parameter: Sebutkan SELURUH parameter, ambang batas, durasi/batas waktu, dan PENGECUALIAN secara lengkap tanpa menghilangkan detail penting; SELALU tuliskan nama dokumen, nama bagian/pasal, dan nomor halaman (mis. 'halaman 15', 'halaman 8 dan 20–21') secara eksplisit di dalam teks jawaban bila tercantum pada header sumber.\n"
+        "   - Status Rancangan / Lampiran Belum Disahkan: Jika sumber berstatus 'Rancangan', 'Draft', atau 'Belum Disahkan', WAJIB nyatakan secara eksplisit bahwa ketentuan tersebut masih berupa rancangan yang belum disahkan dan BUKAN kebijakan definitif.\n"
+        "   - Penalaran Operasional, Disposal & Risk Acceptance: Untuk prosedur operasional (insiden, akses pusat data, disposal perangkat), jelaskan tahapan lengkap, unit penanggung jawab sesuai dokumen, dan minta klarifikasi jenis perangkat bila relevan untuk disposal. Untuk konflik rilis aplikasi vs temuan pentest, rekomendasikan proses Risk Acceptance formal (evaluasi risiko, kontrol kompensasi, persetujuan pejabat berwenang) dan JANGAN pernah menyatakan aplikasi otomatis boleh dirilis tanpa memenuhi ketentuan.\n"
+        "   - Kepatuhan Regulasi & Identifikasi Gap (mis. PADK 1 Tahun 2026 vs SOP internal): Ketika pertanyaan menanyakan apakah pengaturan/implementasi Bank telah memenuhi atau sesuai dengan regulasi (seperti PADK 1 Tahun 2026), WAJIB sajikan tabel matriks perbandingan Markdown (`| Aspek/Domain | Kewajiban Regulasi & Rujukan | Pengaturan SOP Internal & Rujukan | Status Pemenuhan |`), dan WAJIB bandingkan dengan SOP internal yang tersedia untuk mengidentifikasi apakah ada aspek yang belum spesifik (mis. unit terkait atau frekuensi pelaksanaan) beserta rekomendasi penyempurnaannya. Jangan lupa menyertakan penanda sitasi `[n]`.\n\n"
         "Always provide actionable solutions and naturally cite relevant legal bases/articles when needed."
     )
     if target_report_id:
         if workspace_ref_names:
-            ref_list_str = ", ".join(workspace_ref_names)
+            ref_catalog_lines = [
+                f"- {d['judul']}" + (f" (Tautan: {d['url']})" if d.get("url") else "")
+                for d in (workspace_ref_details or [])
+            ]
+            ref_list_str = "\n".join(ref_catalog_lines) if ref_catalog_lines else ", ".join(workspace_ref_names)
             system_prompt += (
-                f"\nDAFTAR DOKUMEN REFERENSI INTERNAL WORKSPACE: {ref_list_str}. "
+                f"\nDAFTAR DOKUMEN REFERENSI INTERNAL WORKSPACE:\n{ref_list_str}\n"
                 "Sumber yang ditandai '(DOKUMEN REFERENSI INTERNAL WORKSPACE)' adalah dokumen referensi khusus "
                 "yang diunggah untuk ruang kerja dokumen ini. Saat meninjau, membandingkan, atau menyarankan revisi "
                 "terhadap dokumen yang sedang dibuka, gunakan dan rujuk dokumen referensi internal tersebut secara aktif "
@@ -710,6 +940,10 @@ async def chat_endpoint(
             "Do NOT cite specific regulation numbers, articles, or documents from memory. "
             "Answer with general legal principles only and say the regulation lookup is temporarily unavailable."
         )
+    if reg_plan is not None:
+        reg_addendum = regulation_analysis.build_regulation_prompt_addendum(reg_plan, analysis_meta)
+        if reg_addendum:
+            system_prompt += reg_addendum
     if lampiran_blocks:
         system_prompt += (
             "\nLAMPIRAN PENGGUNA: Blok bertanda 'LAMPIRAN [A<n>]' adalah dokumen yang diunggah pengguna "
@@ -834,12 +1068,13 @@ async def chat_endpoint(
         return None
 
     # Run answer, optional first-turn title, and optional agentic patch proposal in parallel.
-    main_res, title_res, proposal_res = await asyncio.gather(
-        _run_main_answer(),
-        _run_title(),
-        _run_proposal(),
-        return_exceptions=True,
-    )
+    with track_llm_usage() as llm_usage:
+        main_res, title_res, proposal_res = await asyncio.gather(
+            _run_main_answer(),
+            _run_title(),
+            _run_proposal(),
+            return_exceptions=True,
+        )
     if isinstance(main_res, HTTPException):
         print(f"Chat LLM call failed: {main_res.detail}")
         raise HTTPException(
@@ -888,6 +1123,16 @@ async def chat_endpoint(
     if attachment_notes:
         answer += "\n\n---\n" + "\n".join(attachment_notes)
 
+    answer, citation_meta = _extract_citations_and_clean_answer(answer)
+    for idx, meta in citation_meta.items():
+        if 1 <= idx <= len(sources_to_return):
+            if meta.get("clause_or_page"):
+                sources_to_return[idx - 1]["clause_or_page"] = meta["clause_or_page"]
+            if meta.get("excerpt"):
+                sources_to_return[idx - 1]["excerpt"] = meta["excerpt"]
+            if meta.get("highlights"):
+                sources_to_return[idx - 1]["highlights"] = meta["highlights"]
+
     answer, suggested_actions = _extract_suggestions_and_clean_answer(answer)
     if not suggested_actions:
         suggested_actions = _fallback_suggestions(
@@ -897,6 +1142,22 @@ async def chat_endpoint(
         )
     answer, sources_to_return = _filter_cited_sources(answer, sources_to_return)
 
+    persisted = await run_in_threadpool(
+        persist_chat_turn,
+        user=current_user,
+        session_id=req.session_id,
+        question_text=last_user_message,
+        answer_text=answer,
+        sources=sources_to_return,
+        report_id=target_report_id,
+        model_name=llm_usage.get("model_name"),
+        tokens_used=llm_usage.get("tokens_used") or None,
+        latency_ms=llm_usage.get("latency_ms") or None,
+        primary_topic=topic_info.get("primary_topic"),
+        secondary_topics=topic_info.get("secondary_topics"),
+        topic_source=topic_info.get("topic_source"),
+    )
+
     return ChatResponse(
         answer=answer,
         sources=sources_to_return,
@@ -904,6 +1165,10 @@ async def chat_endpoint(
         action_proposal=action_proposal,
         tool_steps=tool_steps,
         suggested_actions=suggested_actions,
+        session_id=persisted.get("session_id"),
+        message_id=persisted.get("message_id"),
+        audit_id=persisted.get("audit_id"),
+        analysis_metadata=analysis_meta,
     )
 
 
@@ -943,5 +1208,33 @@ async def save_chat_session(req: ChatRequest, current_user: dict = Depends(auth.
     # For a full implementation, the frontend would pass a session ID, or we generate one.
     # To keep it simple, we will just use a session_id logic here.
     pass # Implementation details added below...
+
+
+@router.post("/ai-audit/{audit_id}/feedback")
+async def submit_ai_audit_feedback(
+    audit_id: int,
+    req: QaFeedbackRequest,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Submit one-shot thumbs up/down feedback on an AI Q&A audit record."""
+    fb = (req.feedback or "").strip().lower()
+    if fb not in ("up", "down"):
+        raise HTTPException(status_code=400, detail="feedback must be 'up' or 'down'")
+    from services.qa_audit_service import submit_qa_feedback
+    res = await run_in_threadpool(submit_qa_feedback, audit_id, str(current_user["id"]), fb, req.note)
+    status = res["status"]
+    if status == "not_found":
+        raise HTTPException(status_code=404, detail="Audit record not found")
+    if status == "forbidden":
+        raise HTTPException(status_code=403, detail="Not authorized to rate this record")
+    if status == "already_set":
+        raise HTTPException(status_code=409, detail="Feedback has already been submitted and locked")
+    row = res["row"] or {}
+    return {
+        "id": row.get("id", audit_id),
+        "feedback": row.get("feedback", fb),
+        "feedback_note": row.get("feedback_note"),
+        "feedback_at": row.get("feedback_at").isoformat() if row.get("feedback_at") else None,
+    }
 
 

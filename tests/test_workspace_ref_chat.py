@@ -216,6 +216,6 @@ def test_chat_prompt_highlights_workspace_reference(monkeypatch):
     assert len(captured_calls) >= 1
     sys_msg = captured_calls[0][0]["content"]
     usr_msg = captured_calls[0][1]["content"]
-    assert "DOKUMEN REFERENSI WORKSPACE" in sys_msg
-    assert "SUMBER [1] (DOKUMEN REFERENSI WORKSPACE)" in usr_msg
+    assert "DOKUMEN REFERENSI INTERNAL WORKSPACE" in sys_msg
+    assert "SUMBER [1] (DOKUMEN REFERENSI INTERNAL WORKSPACE)" in usr_msg
     assert "kontrak-vendor.pdf" in sys_msg

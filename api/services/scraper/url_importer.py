@@ -43,7 +43,7 @@ def reap_stale_url_imports() -> int:
             """
             UPDATE workspace_references
             SET status = 'failed',
-                error_message = 'Import interrupted — please retry',
+                error_message = 'Import interrupted â€” please retry',
                 updated_at = NOW()
             WHERE source_type = 'url'
               AND status IN ('fetching', 'extracting')
@@ -227,7 +227,7 @@ def _run_url_import_job(
                         "judul, nomor, sektor, status, filename, doc_category, visibility, "
                         "user_id, report_id, embedding, sparse_legacy) "
                         "VALUES (%s, NULL, %s, %s, 'INTERNAL', 'Dokumen Internal', %s, %s, 'Internal', "
-                        "'Internal', %s, 'url_import', 'private', %s, %s, %s::vector, FALSE)",
+                        "'Internal', %s, 'url_import', 'private', %s, %s, %s::halfvec, FALSE)",
                         (
                             cid,
                             chunk_data["text"],
@@ -249,7 +249,7 @@ def _run_url_import_job(
                         source_url = %s,
                         source_url_sanitized = %s,
                         portal_label = %s,
-                        legal_status_snapshot = 'Internal · URL',
+                        legal_status_snapshot = 'Internal Â· URL',
                         error_message = NULL,
                         fetched_at = NOW(),
                         last_verified_at = NOW(),
@@ -297,7 +297,7 @@ def enqueue_workspace_url_import(report_id: str, user_id: str, raw_url: str) -> 
         INSERT INTO workspace_references
             (id, report_id, user_id, source_type, upload_id, title, source_url, source_url_sanitized,
              normalized_url_hash, portal_label, legal_status_snapshot, status)
-        VALUES (%s, %s, %s, 'url', %s, %s, %s, %s, %s, %s, 'Internal · URL', 'fetching')
+        VALUES (%s, %s, %s, 'url', %s, %s, %s, %s, %s, %s, 'Internal Â· URL', 'fetching')
         """,
         (ref_id, report_id, str(user_id), upload_id, sanitized_url[:180], sanitized_url, sanitized_url, url_hash, host_label),
     )

@@ -1,4 +1,4 @@
-"""PostgreSQL connection pool & query helpers (Migration M1 — foundation).
+"""PostgreSQL connection pool & query helpers (Migration M1 â€” foundation).
 
 Replaces the per-call ``sqlite3.connect(...)`` pattern used across the API.
 Built on psycopg 3 with a thread-safe psycopg_pool.ConnectionPool.
@@ -15,9 +15,9 @@ Conventions for call sites (M3):
     positional ``row[0]`` must switch to names.
   * ``datetime('now')`` comparisons become ``NOW()``.
   * Literal ``%`` in parameterized SQL (e.g. ``LIKE 'prefix%'``) must be
-    doubled to ``%%`` — psycopg parses placeholders whenever params are given.
+    doubled to ``%%`` â€” psycopg parses placeholders whenever params are given.
   * Vector values are passed as their literal text form and cast, e.g.
-    ``ORDER BY embedding <=> %s::vector`` with ``"[0.1,0.2,...]"``.
+    ``ORDER BY embedding <=> %s::halfvec`` with ``"[0.1,0.2,...]"``.
 
 Env:
   DATABASE_URL  full libpq-style URL (default targets the compose service)
@@ -66,7 +66,7 @@ def get_conn():
     """Borrow a pooled connection.
 
     The pool commits the transaction when the block exits cleanly and rolls
-    back on exception — call sites no longer need explicit commit()/close().
+    back on exception â€” call sites no longer need explicit commit()/close().
     """
     with get_pool().connection() as conn:
         yield conn
@@ -107,7 +107,7 @@ def execute_returning(sql: str, params=None) -> list[dict]:
 
 
 def vector_literal(embedding) -> str:
-    """Format a sequence of floats as a pgvector literal for ``%s::vector``.
+    """Format a sequence of floats as a pgvector literal for ``%s::halfvec``.
 
     Avoids a hard dependency on the ``pgvector`` Python package: the text
     form ``[v1,v2,...]`` is exactly what the vector type input parser wants.

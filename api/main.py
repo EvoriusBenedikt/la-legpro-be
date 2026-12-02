@@ -37,7 +37,7 @@ import internal_docs
 import templates
 from routers import admin, admin_access_grants, engineer
 from routers import chat, chat_attachments, repository, knowledge_graph
-from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso
+from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso, public_demo, summary_reports, sop_studio, policy_analysis
 from routers.notification import router as notification_router
 from services.app_config import docs_kwargs
 from services.app_state import API_STATS
@@ -57,7 +57,11 @@ app = FastAPI(title="Legal Analyzer API", **docs_kwargs())
 
 @app.middleware("http")
 async def track_api_stats(request, call_next):
+    import time
+    from collections import deque
+
     status_code = 200
+    t0 = time.perf_counter()
     try:
         response = await call_next(request)
         status_code = response.status_code
@@ -66,15 +70,19 @@ async def track_api_stats(request, call_next):
         status_code = 500
         raise
     finally:
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         route_obj = request.scope.get("route")
         route = route_obj.path if (route_obj and hasattr(route_obj, "path")) else ("(unmatched)" if status_code == 404 else request.url.path)
         if route not in API_STATS:
             if len(API_STATS) < 300:
-                API_STATS[route] = {"total": 0, "errors": 0}
+                API_STATS[route] = {"total": 0, "errors": 0, "latencies_ms": deque(maxlen=200)}
         if route in API_STATS:
             API_STATS[route]["total"] += 1
             if status_code >= 400:
                 API_STATS[route]["errors"] += 1
+            if "latencies_ms" not in API_STATS[route]:
+                API_STATS[route]["latencies_ms"] = deque(maxlen=200)
+            API_STATS[route]["latencies_ms"].append(elapsed_ms)
 
 
 # ── Liveness probe for container healthchecks ───────────────────────────────
@@ -165,6 +173,10 @@ app.include_router(custom_rules.router)
 app.include_router(taxonomy.router, prefix="/api", tags=["taxonomy"])
 app.include_router(scraper.router, prefix="/api", tags=["scraper"])
 app.include_router(notification_router, prefix="/api", tags=["notification"])
+app.include_router(public_demo.router)
+app.include_router(summary_reports.router)
+app.include_router(sop_studio.router)
+app.include_router(policy_analysis.router)
 
 # Serve local PDFs as static files
 PDFS_DIR = os.path.join(BASE_DIR, "data", "pdfs")

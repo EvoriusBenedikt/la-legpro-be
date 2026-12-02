@@ -52,7 +52,7 @@ UPSERT_CHUNK = (
     "judul, nomor, sektor, status, filename, doc_category, visibility, "
     "user_id, embedding, sparse_legacy) "
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-    "%s::vector, FALSE) "
+    "%s::halfvec, FALSE) "
     "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
     "window_context = EXCLUDED.window_context, domain = EXCLUDED.domain, "
     "jenis = EXCLUDED.jenis, judul = EXCLUDED.judul, nomor = EXCLUDED.nomor, "
@@ -137,12 +137,17 @@ def ingest_documents(force_reindex=False):
             skipped_exists += 1
             continue
 
+        # Skip documents marked as failed (e.g. 'Gagal - Error')
+        if (status or "").startswith("Gagal"):
+            skipped_exists += 1
+            continue
+
         # Skip missing file
         if not local_path or not os.path.exists(local_path):
             skipped_missing += 1
             continue
 
-        # ── Live progress line ──────────────────────────────────────────────
+        # â”€â”€ Live progress line â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         elapsed = time.time() - t_start
         done = processed + failed
         eta_str = ""
@@ -161,7 +166,7 @@ def ingest_documents(force_reindex=False):
         sys.stdout.flush()
 
         try:
-            # 1. Parse — .txt files from curated scrapers are read directly
+            # 1. Parse â€” .txt files from curated scrapers are read directly
             if local_path.endswith(".txt"):
                 with open(local_path, "r", encoding="utf-8") as f:
                     full_text = f.read()
@@ -194,7 +199,7 @@ def ingest_documents(force_reindex=False):
                 failed += 1
                 continue
 
-            # 3. Build the payload — use reg_id (not nomor) to avoid collisions
+            # 3. Build the payload â€” use reg_id (not nomor) to avoid collisions
             documents, metadatas, ids = [], [], []
             for i, chunk_data in enumerate(chunks):
                 clean_meta = {k: v for k, v in chunk_data["metadata"].items() if v is not None}
@@ -256,9 +261,9 @@ def search_collection(query, n_results=3):
     with pg_service.get_conn() as conn:
         conn.execute("SET LOCAL hnsw.ef_search = 100")
         rows = conn.execute(
-            "SELECT text, jenis, nomor, sektor, embedding <=> %s::vector AS dist "
+            "SELECT text, jenis, nomor, sektor, embedding <=> %s::halfvec AS dist "
             "FROM chunks WHERE embedding IS NOT NULL "
-            "ORDER BY embedding <=> %s::vector LIMIT %s",
+            "ORDER BY embedding <=> %s::halfvec LIMIT %s",
             (q_vec, q_vec, n_results)).fetchall()
     for i, row in enumerate(rows):
         print(f"\n[{i+1}] Distance: {row['dist']:.4f}")
@@ -272,7 +277,7 @@ if __name__ == "__main__":
         query = sys.argv[2] if len(sys.argv) > 2 else "aturan mengenai penagihan"
         search_collection(query)
     elif len(sys.argv) > 1 and sys.argv[1] == "force":
-        print("Force re-index mode — all documents will be re-processed")
+        print("Force re-index mode â€” all documents will be re-processed")
         ingest_documents(force_reindex=True)
     else:
         ingest_documents()

@@ -1,4 +1,4 @@
-"""Chat-attachment storage layer (2026-10-12) — Legal Opinion chatbot.
+"""Chat-attachment storage layer (2026-10-12) â€” Legal Opinion chatbot.
 
 Design: la-legpro-doc/plans/2026-10-12-chat-attachments-design.md.
 Files live at ``data/chat_attachments/<attachment_id>/<sanitized-basename>``;
@@ -21,7 +21,7 @@ from services import pg_service
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ATTACH_ROOT = os.path.join(BASE_DIR, "data", "chat_attachments")
 
-# Spec §10 — single source of truth for the tunables (env-free in v1).
+# Spec Â§10 â€” single source of truth for the tunables (env-free in v1).
 WHOLE_TEXT_BUDGET = 8000        # chars; <= this also stores whole text on the row
 CURRENT_TURN_WHOLE_CAP = 2      # whole-text docs injected per chat request
 IMAGES_PER_REQUEST = 4          # vision parts per chat request
@@ -38,7 +38,7 @@ STALE_PROCESSING_HOURS = 1
 _META_COLS = ("id, conversation_id, kind, filename, mime, bytes, status, "
               "error, storage_mode, extracted_chars")
 
-# Magic-byte signatures (spec §7): the extension and the client-sent mime are
+# Magic-byte signatures (spec Â§7): the extension and the client-sent mime are
 # both untrusted; kind AND canonical mime come from the bytes.
 _PNG = b"\x89PNG\r\n\x1a\n"
 _JPEG = b"\xff\xd8\xff"
@@ -58,7 +58,7 @@ def sniff_kind(head: bytes):
 
 
 def _canonical_mime(head: bytes) -> str:
-    """Mime implied by the magic bytes — what /content serves, so a lying
+    """Mime implied by the magic bytes â€” what /content serves, so a lying
     client content_type can never make us serve bytes under a wrong mime."""
     if head.startswith(_PNG):
         return "image/png"
@@ -81,7 +81,7 @@ def save_upload(conversation_id: str, owner: str, filename: str, mime: str, data
     413 / 415 / 422. Images go 'ready' immediately; PDFs insert as
     'processing' (Task 2 wires the background extraction that flips them).
     The ``mime`` argument is the client-claimed content_type, kept only for
-    logging parity — the stored mime is the canonical one from the bytes.
+    logging parity â€” the stored mime is the canonical one from the bytes.
     """
     if len(data) > MAX_FILE_BYTES:
         raise ValueError("oversize")
@@ -120,7 +120,7 @@ def list_for_conversation(conversation_id: str, owner: str) -> list:
 def get_content(attachment_id: str, owner: str):
     """(disk path, mime, filename) for an owned, on-disk attachment, else None
     (missing row, foreign row, and vanished file all collapse to the router's
-    404 — the FE renders a ghost chip)."""
+    404 â€” the FE renders a ghost chip)."""
     row = pg_service.query_one(
         f"SELECT {_META_COLS} FROM chat_attachments WHERE id = %s AND owner = %s",
         (attachment_id, owner))
@@ -154,10 +154,10 @@ def delete_for_conversation(conversation_id: str, owner: str) -> int:
         (conversation_id, owner))
 
 
-# ── PDF pipeline (Task 2) ───────────────────────────────────────────────────
+# â”€â”€ PDF pipeline (Task 2) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Extraction runs once, in a FastAPI BackgroundTasks job scheduled by the
 # router: extract_text_hybrid (PyMuPDF digital text + VLM fallback for scans,
-# the house pipeline) → adaptive mode by length vs WHOLE_TEXT_BUDGET. BOTH
+# the house pipeline) â†’ adaptive mode by length vs WHOLE_TEXT_BUDGET. BOTH
 # modes chunk+embed (whole mode's chunks are the uniform recall fallback for
 # later turns); only 'whole' also carries extracted_text on the row.
 
@@ -178,7 +178,7 @@ def _store_chunks(attachment_id: str, text: str) -> int:
     chunks = _get_chunker().chunk_document(text)
     texts = [c["text"] for c in chunks if c.get("text", "").strip()]
     if not texts:
-        # LegalChunker yielded nothing usable — plain splits so scoped recall
+        # LegalChunker yielded nothing usable â€” plain splits so scoped recall
         # is never silently chunkless.
         texts = [text[i:i + 1200] for i in range(0, len(text), 1000)]
     embeddings = embed_documents(texts)
@@ -186,14 +186,14 @@ def _store_chunks(attachment_id: str, text: str) -> int:
                        (attachment_id,))
     pg_service.execute_many(
         "INSERT INTO chat_attachment_chunks (attachment_id, seq, text, embedding) "
-        "VALUES (%s, %s, %s, %s::vector)",
+        "VALUES (%s, %s, %s, %s::halfvec)",
         [(attachment_id, seq, t, emb) for seq, (t, emb) in enumerate(zip(texts, embeddings))])
     return len(texts)
 
 
 def process_pdf(attachment_id: str) -> None:
     """Background job: flip a 'processing' pdf row to ready(whole|chunked) or
-    failed(+Indonesian error). Never raises — the row IS the status channel."""
+    failed(+Indonesian error). Never raises â€” the row IS the status channel."""
     row = pg_service.query_one(
         "SELECT id, filename FROM chat_attachments WHERE id = %s AND kind = 'pdf'",
         (attachment_id,))
@@ -262,7 +262,7 @@ def build_vision_parts(attachment_ids: list, owner: str):
     first), capped at IMAGES_PER_REQUEST.
 
     Returns (parts, dropped_ids); dropped covers over-cap, non-image,
-    not-ready, foreign, and file-missing ids — chat.py turns drops into a
+    not-ready, foreign, and file-missing ids â€” chat.py turns drops into a
     loud notice line, never a silent skip. call_llm passes `messages`
     verbatim to the API, so list content needs no llm_client change.
     """
@@ -302,11 +302,11 @@ def retrieve_attachment_contexts(attachment_ids: list, query: str, top_k: int = 
     qvec = embed_query(query)
     rows = pg_service.query(
         "SELECT c.attachment_id, c.seq, c.text, a.filename, "
-        "1 - (c.embedding <=> %s::vector) AS score "
+        "1 - (c.embedding <=> %s::halfvec) AS score "
         "FROM chat_attachment_chunks c "
         "JOIN chat_attachments a ON a.id = c.attachment_id "
         "WHERE c.attachment_id = ANY(%s) "
-        "ORDER BY c.embedding <=> %s::vector LIMIT %s",
+        "ORDER BY c.embedding <=> %s::halfvec LIMIT %s",
         (qvec, list(attachment_ids), qvec, max(top_k * 4, 24)))
     if not rows:
         return []

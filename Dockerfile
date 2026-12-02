@@ -24,9 +24,14 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 # ---- Stage 2: runtime ----
 FROM python:3.12-slim
 
-# (R1: this stage used to apt-install libgl1 + libglib2.0-0 for OpenCV, a
-# PaddleOCR dependency -- the opencv-contrib-python pin and the whole paddle
-# chain are gone, so the runtime stage needs no apt packages at all.)
+# WeasyPrint runtime system dependencies & clean sans-serif fonts for PDF rendering
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpango-1.0-0 \
+    libpangocairo-1.0-0 \
+    libgdk-pixbuf-2.0-0 \
+    libcairo2 \
+    fonts-noto-core \
+    && rm -rf /var/lib/apt/lists/*
 
 # Installed packages + console scripts (uvicorn et al.) from the builder
 COPY --from=builder /install /usr/local

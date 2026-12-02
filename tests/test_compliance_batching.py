@@ -239,7 +239,9 @@ def test_batch_retrieve_clause_contexts_runs_single_rerank_and_single_amendment_
     assert mock_amend.call_count == 1
     assert set(mock_amend.call_args[0][1]) == {10, 20}
     assert len(out[0][1]["relevant_refs"]) == 2
-    assert len(out[1][1]["relevant_refs"]) == 0
+    # Rank-only Top-K keeps borderline candidates even with negative logits
+    # so the LLM verifier can decide whether they govern the clause.
+    assert len(out[1][1]["relevant_refs"]) == 1
 
 
 def test_extract_pasal_items_handles_bilingual_seg_prefixes():

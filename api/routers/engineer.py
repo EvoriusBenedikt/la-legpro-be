@@ -119,9 +119,17 @@ async def get_active_sessions(current_user: dict = Depends(auth.require_exact_ro
 
 # ── FR-31 HIGH PRIORITY: API Endpoint Health ─────────────────────────────────
 
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    idx = int(round((pct / 100.0) * (len(sorted_vals) - 1)))
+    idx = max(0, min(len(sorted_vals) - 1, idx))
+    return round(float(sorted_vals[idx]), 2)
+
+
 @router.get("/api-stats")
 async def get_api_stats(current_user: dict = Depends(auth.require_exact_role("insinyur ti"))):
-    """FR-31: Return in-memory per-route request counts and error rates."""
+    """FR-31 + Case 23: Return in-memory per-route request counts, error rates, and latency percentiles."""
     try:
         from services.app_state import API_STATS
     except ImportError:
@@ -132,11 +140,17 @@ async def get_api_stats(current_user: dict = Depends(auth.require_exact_role("in
         total = counts.get("total", 0)
         errors = counts.get("errors", 0)
         error_rate = round((errors / total * 100), 1) if total > 0 else 0.0
+        lats = sorted(float(v) for v in (counts.get("latencies_ms") or []))
+        avg_ms = round(sum(lats) / len(lats), 2) if lats else 0.0
         results.append({
             "route": route,
             "total_requests": total,
             "error_count": errors,
-            "error_rate_pct": error_rate
+            "error_rate_pct": error_rate,
+            "avg_ms": avg_ms,
+            "p50_ms": _percentile(lats, 50),
+            "p95_ms": _percentile(lats, 95),
+            "p99_ms": _percentile(lats, 99),
         })
     # Sort by total requests descending, skip noisy internal routes
     results = [r for r in results if "api-stats" not in r["route"] and "/health" not in r["route"]]

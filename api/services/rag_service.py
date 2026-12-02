@@ -16,6 +16,7 @@ from datetime import datetime
 import auth
 from services import pg_service
 from services import grant_policy
+from services import rbac_policy
 from services.embed_service import embed_query
 from services.llm_client import call_llm, call_llm_vision, vlm_extract_page_image, VLM_PAGE_PROMPT, extract_json
 
@@ -42,11 +43,11 @@ MAX_CONTEXT_CHARS = 6000
 def _cap_context_text(text):
     """Truncate oversized chunk text used as LLM/reranker/UI context."""
     if text and len(text) > MAX_CONTEXT_CHARS:
-        return text[:MAX_CONTEXT_CHARS] + " […]"
+        return text[:MAX_CONTEXT_CHARS] + " [â€¦]"
     return text
 
 
-# ── B2 reference-base exclusion set ─────────────────────────────────────────
+# â”€â”€ B2 reference-base exclusion set â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Per-user DESELECTED sources (migration 015). Purely subtractive: a ref in the
 # set only removes a candidate from retrieval, never adds or surfaces one, so an
 # empty set reproduces current behavior byte-for-byte.
@@ -66,7 +67,7 @@ def chunk_source_ref(doc_id, chunk_id) -> str | None:
 
     Public law: 'reg:<doc_id>' (doc_id is already regulations.id::text).
     Internal upload: 'internal:<upload_id>' from the internal_<upload_id>_<i>
-    chunk-id shape in internal_docs.py — split('_')[1] MUST match the
+    chunk-id shape in internal_docs.py â€” split('_')[1] MUST match the
     /rag-sources/list split_part(id,'_',2) derivation. The startswith guard
     makes the split index-safe (an internal_ id always contains a '_').
     """
@@ -75,6 +76,19 @@ def chunk_source_ref(doc_id, chunk_id) -> str | None:
     if chunk_id and chunk_id.startswith("internal_"):
         return f"internal:{chunk_id.split('_')[1]}"
     return None
+
+
+_PAGE_MARKER_RE = re.compile(r"---\s*Halaman\s+(\d+)\s*---")
+
+
+def extract_page_range(text: str, running_page: int | None = None) -> tuple[int | None, int | None, int | None]:
+    """Infer (page_start, page_end, next_running_page) from '--- Halaman N ---' markers."""
+    pages = [int(m.group(1)) for m in _PAGE_MARKER_RE.finditer(text or "")]
+    if pages:
+        return min(pages), max(pages), pages[-1]
+    if running_page is not None:
+        return running_page, running_page, running_page
+    return None, None, None
 
 
 def get_reranker():
@@ -95,7 +109,7 @@ def _normalize_clause_label(raw_label: str) -> str:
     cleaned = raw_label.strip()
 
     # If first_line has a clean title with separator like "Lampiran 1: Service Level Agreement" or "Pasal 1: Definisi"
-    if any(sep in cleaned for sep in [":", " - ", " – "]) and len(cleaned) <= 80:
+    if any(sep in cleaned for sep in [":", " - ", " â€“ "]) and len(cleaned) <= 80:
         return cleaned
 
     # Normalize OCR-corrupted Pasal numbers: e.g. 2I -> 21, T3 -> 13, IO -> 10, PASAI,6 -> Pasal 6
@@ -224,7 +238,7 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
             if not _is_valid_pasal_num(pasal_tok):
                 continue
             after_pasal = full_line[m.end() - line_start:].strip()
-            if after_pasal and not after_pasal.startswith((':', '-', '–', '.')):
+            if after_pasal and not after_pasal.startswith((':', '-', 'â€“', '.')):
                 alpha_after = [c for c in after_pasal if c.isalpha()]
                 upper_ratio = sum(1 for c in alpha_after if c.isupper()) / max(len(alpha_after), 1)
                 if upper_ratio < 0.6:
@@ -233,7 +247,7 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
             if lamp_tok is not None and not (_is_valid_pasal_num(lamp_tok) or lamp_tok.upper() in ('TR', 'A', 'B', 'C')):
                 continue
             after_lamp = full_line[m.end() - line_start:].strip()
-            if after_lamp and not after_lamp.startswith((':', '-', '–', '.')):
+            if after_lamp and not after_lamp.startswith((':', '-', 'â€“', '.')):
                 alpha_line = [c for c in line_body if c.isalpha()]
                 upper_ratio = sum(1 for c in alpha_line if c.isupper()) / max(len(alpha_line), 1)
                 if upper_ratio < 0.65:
@@ -338,7 +352,7 @@ def _regex_extract_date_duration(text: str) -> dict:
     import re as _re
     result = {"tanggal_pembuatan": None, "durasi_perjanjian_bulan": None}
 
-    # ── 1. Written-number month map ─────────────────────────────────────────
+    # â”€â”€ 1. Written-number month map â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     BULAN_MAP = {
         "januari": 1, "februari": 2, "maret": 3, "april": 4,
         "mei": 5, "juni": 6, "juli": 7, "agustus": 8,
@@ -353,7 +367,7 @@ def _regex_extract_date_duration(text: str) -> dict:
 
     lowered = text.lower()
 
-    # ── 2. Creation date: "hari ini [weekday] tanggal [X] [bulan] [tahun]" ──
+    # â”€â”€ 2. Creation date: "hari ini [weekday] tanggal [X] [bulan] [tahun]" â”€â”€
     # Handles both digit and written day
     date_patterns = [
         # "tanggal delapan belas bulan februari tahun dua ribu dua puluh satu"
@@ -408,7 +422,7 @@ def _regex_extract_date_duration(text: str) -> dict:
             except Exception:
                 continue
 
-    # ── 3. Duration: look inside JANGKA WAKTU section first, then globally ──
+    # â”€â”€ 3. Duration: look inside JANGKA WAKTU section first, then globally â”€â”€
     # First, try to extract just the text of the "Jangka Waktu" clause/section
     jw_section = ""
     jw_match = _re.search(
@@ -421,7 +435,7 @@ def _regex_extract_date_duration(text: str) -> dict:
     search_texts = [jw_section, lowered] if jw_section else [lowered]
 
     dur_patterns = [
-        # "minimal selama 3 (tiga) tahun"  ← from your PKS example
+        # "minimal selama 3 (tiga) tahun"  â† from your PKS example
         r"(?:minimal|paling\s+sedikit)?\s*selama\s+(\d+)\s*(?:\([\w\s]+\))?\s*(tahun|bulan)",
         # "adalah minimal selama 3 (tiga) tahun"
         r"adalah\s+(?:minimal\s+)?selama\s+(\d+)\s*(?:\([\w\s]+\))?\s*(tahun|bulan)",
@@ -588,7 +602,7 @@ def extract_document_metadata_combined(text: str) -> tuple[dict, str | None, int
 
 def understand_document(text: str) -> dict:
     """
-    Pass 0A — Document Metadata Understanding.
+    Pass 0A â€” Document Metadata Understanding.
     Focused ONLY on: doc type, parties, sector, subject.
     Date and duration are extracted by dedicated functions below.
     Uses only the preamble (first 6000 chars) for speed and accuracy.
@@ -636,12 +650,12 @@ def classify_document_vlm(pdf_path: str, full_text: str) -> dict:
 
     Returns a dict with those keys plus 'kind' ('ok' | 'error'). Any failure
     (VLM unreachable, unparseable JSON, off-vocabulary labels) yields
-    confidence 0 so the caller routes the doc to human pending review —
+    confidence 0 so the caller routes the doc to human pending review â€”
     an errored classifier can never auto-approve.
     """
     result = {"klasifikasi": "Umum", "jenis": None, "confidence": 0,
               "reasoning": "", "kind": "ok"}
-    # Active taxonomy vocabulary — the same list the pending approver sees.
+    # Active taxonomy vocabulary â€” the same list the pending approver sees.
     try:
         tax_rows = pg_service.query(
             "SELECT name FROM document_taxonomy WHERE is_active = TRUE ORDER BY name ASC")
@@ -709,7 +723,7 @@ def classify_document_vlm(pdf_path: str, full_text: str) -> dict:
 
 def extract_signing_date(text: str) -> str | None:
     """
-    Pass 0B — Dedicated signing date extraction.
+    Pass 0B â€” Dedicated signing date extraction.
     Strategy:
       1. Scan preamble (first 3000 chars) where opening date is stated
       2. Scan signature block (last 2000 chars) where city+date appears
@@ -757,7 +771,7 @@ def extract_signing_date(text: str) -> str | None:
 
 def extract_duration_months(text: str) -> int | None:
     """
-    Pass 0C — Dedicated duration extraction.
+    Pass 0C â€” Dedicated duration extraction.
     Strategy:
       1. Isolate the 'JANGKA WAKTU' section using regex on section headers
       2. Feed ONLY that section (+ small buffer) to the LLM
@@ -765,7 +779,7 @@ def extract_duration_months(text: str) -> int | None:
       4. Regex fallback on the JANGKA WAKTU section or full text
     """
 
-    # ── Step 1: Find and isolate the JANGKA WAKTU section ───────────────────
+    # â”€â”€ Step 1: Find and isolate the JANGKA WAKTU section â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     # Matches: PASAL N\nJANGKA WAKTU... or just JANGKA WAKTU PELAKSANAAN...
     jw_pattern = re.compile(
         r'(?:pasal\s*\d+\s*[\n\r]+)?'
@@ -811,7 +825,7 @@ def extract_duration_months(text: str) -> int | None:
     if llm_duration:
         return llm_duration
 
-    # Regex fallback — try JANGKA WAKTU section first, then full text
+    # Regex fallback â€” try JANGKA WAKTU section first, then full text
     for search_src in ([jw_section, text] if jw_section else [text]):
         regex_result = _regex_extract_date_duration(search_src[:30000])
         if regex_result.get("durasi_perjanjian_bulan"):
@@ -823,7 +837,7 @@ def extract_duration_months(text: str) -> int | None:
 
 def extract_explicit_end_date(text: str) -> str | None:
     """
-    Pass 0D — Extracts an explicit end date from the JANGKA WAKTU section.
+    Pass 0D â€” Extracts an explicit end date from the JANGKA WAKTU section.
     Used as a fallback when 'start_date + duration_months' fails.
     Looks for 'sampai dengan tanggal X', 'berakhir pada Y'.
     """
@@ -950,7 +964,7 @@ _COMMON_ABBR_SET = {
     'rp', 'no', 'pasal', 'ayat', 'bab', 'pt', 'cv', 'ud', 'tbk', 'persero',
 }
 _DIGRAPH_RE = re.compile(r'(?:ng|ny|sy|kh)', re.I)
-_MID_WORD_NOISE_RE = re.compile(r'[A-Za-z][*";:,\'?!{}~^\\`€&<>]+[A-Za-z]|^[?*~^€]+|[{}~^\\€]')
+_MID_WORD_NOISE_RE = re.compile(r'[A-Za-z][*";:,\'?!{}~^\\`â‚¬&<>]+[A-Za-z]|^[?*~^â‚¬]+|[{}~^\\â‚¬]')
 _WEIRD_CASE_RE = re.compile(r'^[a-z]+[A-Z]+[a-z]+')
 
 
@@ -1049,13 +1063,90 @@ def is_text_readable_llm(text: str) -> bool:
         return True # Default to readable if check fails
 
 
+def _extract_digital_page_with_tables(page) -> str:
+    """Extract digital PDF page text with inline GitHub-flavored Markdown tables.
+
+    Uses PyMuPDF ``page.find_tables()`` (when available) so tabular cells are
+    rendered as ``| col1 | col2 |`` in reading order instead of flattened lines,
+    and excludes text blocks inside table bounding boxes to avoid duplication.
+    """
+    raw_text = (page.get_text("text") or "").strip()
+    if not hasattr(page, "find_tables"):
+        return raw_text
+    try:
+        finder = page.find_tables()
+        tables = list(getattr(finder, "tables", None) or [])
+    except Exception:
+        return raw_text
+
+    if not tables:
+        return raw_text
+
+    table_items: list[tuple[float, tuple[float, float, float, float], str]] = []
+    for tbl in tables:
+        try:
+            rows = tbl.extract() or []
+        except Exception:
+            continue
+        cleaned_rows: list[list[str]] = []
+        for r in rows:
+            cells = [re.sub(r"\s+", " ", (c or "")).strip().replace("|", "\\|") for c in (r or [])]
+            if any(cells):
+                cleaned_rows.append(cells)
+        if not cleaned_rows:
+            continue
+        col_count = max(len(r) for r in cleaned_rows)
+        norm_rows = [r + [""] * (col_count - len(r)) for r in cleaned_rows]
+        md_lines = [
+            "| " + " | ".join(norm_rows[0]) + " |",
+            "| " + " | ".join(["---"] * col_count) + " |",
+        ]
+        for r in norm_rows[1:]:
+            md_lines.append("| " + " | ".join(r) + " |")
+        bbox = tuple(tbl.bbox) if getattr(tbl, "bbox", None) else (0.0, 0.0, 0.0, 0.0)
+        table_items.append((float(bbox[1]), bbox, "\n".join(md_lines)))
+
+    if not table_items:
+        return raw_text
+
+    def _inside_any_table(b: tuple[float, float, float, float]) -> bool:
+        cx = (b[0] + b[2]) * 0.5
+        cy = (b[1] + b[3]) * 0.5
+        for _, tb, _ in table_items:
+            if tb[0] - 2 <= cx <= tb[2] + 2 and tb[1] - 2 <= cy <= tb[3] + 2:
+                return True
+        return False
+
+    ordered_blocks: list[tuple[float, float, str]] = []
+    try:
+        for blk in page.get_text("blocks") or []:
+            if len(blk) < 5:
+                continue
+            bx0, by0, bx1, by1, btext = blk[:5]
+            btype = blk[6] if len(blk) > 6 else 0
+            if btype != 0 or not isinstance(btext, str) or not btext.strip():
+                continue
+            if _inside_any_table((bx0, by0, bx1, by1)):
+                continue
+            cleaned_blk = re.sub(r"([^\n])\n([^\n])", r"\1 \2", btext.strip())
+            ordered_blocks.append((float(by0), float(bx0), cleaned_blk))
+    except Exception:
+        return raw_text
+
+    for ty0, tb, md_tbl in table_items:
+        ordered_blocks.append((ty0, float(tb[0]), md_tbl))
+
+    ordered_blocks.sort(key=lambda item: (round(item[0], 1), round(item[1], 1)))
+    return "\n\n".join(item[2] for item in ordered_blocks if item[2]).strip()
+
+
 def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
                         force_vlm: bool = False) -> str:
     """
     Hybrid PDF text extractor:
     - force_vlm=True : ALWAYS sends every page through VLM (used by compliance checker
                        for maximum accuracy regardless of PDF type).
-    - force_vlm=False: Smart routing — clean digital pages use PyMuPDF, scanned/
+    - force_vlm=False: Smart routing â€” clean digital pages use PyMuPDF, scanned/
                        font-corrupted pages use VLM (used by ingestion pipeline).
     """
     import fitz
@@ -1083,7 +1174,8 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
     page_tasks = []
     for page_num in range(len(doc)):
         page = doc.load_page(page_num)
-        digital_text = page.get_text("text").strip()
+        raw_digital = page.get_text("text").strip()
+        digital_text = raw_digital
 
         use_vlm = False
         reason = ""
@@ -1094,13 +1186,16 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
         elif global_garbled:
             use_vlm = True
             reason = "global font corruption"
-        elif len(digital_text) < digital_threshold:
+        elif len(raw_digital) < digital_threshold:
             if page.get_images(full=False):
                 use_vlm = True
-                reason = f"scanned/empty ({len(digital_text)} chars)"
-        elif is_text_garbled(digital_text):
+                reason = f"scanned/empty ({len(raw_digital)} chars)"
+        elif is_text_garbled(raw_digital):
             use_vlm = True
             reason = "font encoding corruption detected"
+
+        if not use_vlm:
+            digital_text = _extract_digital_page_with_tables(page)
 
         img_b64 = vlm_extract_page_image(page) if use_vlm else None
         page_tasks.append((page_num, img_b64, digital_text, reason, use_vlm))
@@ -1110,23 +1205,37 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
     def _process_page_task(task):
         page_num, img_b64, digital_text, reason, use_vlm = task
         if not use_vlm:
-            cleaned = re.sub(r'([^\n])\n([^\n])', r'\1 \2', digital_text)
-            return page_num, cleaned, False
+            # Preserve Markdown table newlines while joining wrapped prose lines
+            lines = digital_text.splitlines()
+            out_lines: list[str] = []
+            for ln in lines:
+                s = ln.strip()
+                if s.startswith("|") or (out_lines and out_lines[-1].strip().startswith("|")) or not s:
+                    out_lines.append(ln)
+                elif out_lines and out_lines[-1].strip():
+                    out_lines[-1] = out_lines[-1].rstrip() + " " + s
+                else:
+                    out_lines.append(ln)
+            cleaned = "\n".join(out_lines).strip()
+            if cleaned:
+                return page_num, f"--- Halaman {page_num + 1} ---\n{cleaned}", False
+            return page_num, "", False
 
         print(f"  [VLM] Page {page_num + 1} -> {reason}")
         try:
-            vlm_text = call_llm_vision(img_b64, VLM_PAGE_PROMPT, timeout=90)
+            vlm_timeout = max(30, int(os.environ.get("VLM_PAGE_TIMEOUT", "180")))
+            vlm_text = call_llm_vision(img_b64, VLM_PAGE_PROMPT, timeout=vlm_timeout)
             if vlm_text and vlm_text.strip():
                 return page_num, f"--- Halaman {page_num + 1} ---\n{vlm_text.strip()}", True
             else:
-                print(f"  [VLM] Page {page_num + 1} returned empty — keeping original.")
+                print(f"  [VLM] Page {page_num + 1} returned empty â€” keeping original.")
                 return page_num, digital_text, False
         except Exception as e:
-            print(f"  [VLM] Page {page_num + 1} vision error: {e} — keeping original.")
+            print(f"  [VLM] Page {page_num + 1} vision error: {e} â€” keeping original.")
             return page_num, digital_text, False
 
     has_vlm = any(t[4] for t in page_tasks)
-    vlm_cap = max(1, int(os.environ.get("VLM_MAX_WORKERS", "4")))
+    vlm_cap = max(1, int(os.environ.get("VLM_MAX_WORKERS", "16")))
     max_workers = min(vlm_cap, len(page_tasks)) if has_vlm else 1
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         results = list(pool.map(_process_page_task, page_tasks))
@@ -1147,33 +1256,65 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
     return "\n\n".join(full_text_parts)
 
 
-def _attach_filenames(contexts: List[dict]) -> None:
-    """Best-effort PDF filename lookup per context, so chat sources can
-       deep-link the drawer's PDF tab (critique remediation P2-5,
-       2026-10-08). regulations has no filename column; the canonical
-       derivation (ingest.py, reingest_missing.py, fast_ingest_txt.py) is
-       os.path.basename(local_path), and /api/pdf/{filename} resolves
-       exactly that basename against PDFS_DIR incl. subfolders
-       (compliance.py: chunks.filename is "the local_path basename
-       serve_pdf" uses). Contexts whose doc_id has no regulations row
-       (internal docs, legacy orphans) simply carry filename=None."""
+def _attach_regulation_metadata(contexts: List[dict]) -> None:
+    """Batch-attach PDF filename and regulation status/date/link metadata per context."""
     doc_ids = sorted({str(c["doc_id"]) for c in contexts if c.get("doc_id")})
     if not doc_ids:
         return
     try:
+        from services.scraper.canonicalizer import resolve_effective_status
+
         rows = pg_service.query(
-            "SELECT id::text AS doc_id, local_path FROM regulations "
-            "WHERE id::text = ANY(%s::text[])",
-            (doc_ids,))
-        fmap = {}
+            "SELECT id::text AS doc_id, local_path, legal_status, tahun, "
+            "promulgation_date, effective_date, status_note, detail_url, canonical_key "
+            "FROM regulations WHERE id::text = ANY(%s::text[])",
+            (doc_ids,),
+        )
+        meta_map: dict[str, dict] = {}
         for r in rows:
             lp = r.get("local_path") or ""
             fname = os.path.basename(lp.replace("\\", "/")) if lp else ""
-            fmap[r["doc_id"]] = fname or None
+            eff = r.get("effective_date")
+            prom = r.get("promulgation_date")
+            eff_str = eff.isoformat()[:10] if hasattr(eff, "isoformat") else (str(eff)[:10] if eff else None)
+            prom_str = prom.isoformat()[:10] if hasattr(prom, "isoformat") else (str(prom)[:10] if prom else None)
+            meta_map[r["doc_id"]] = {
+                "filename": fname or None,
+                "legal_status": resolve_effective_status(r.get("legal_status"), eff) if r.get("legal_status") is not None or eff is not None else None,
+                "tahun": r.get("tahun"),
+                "promulgation_date": prom_str,
+                "effective_date": eff_str,
+                "status_note": r.get("status_note"),
+                "detail_url": r.get("detail_url"),
+                "canonical_key": r.get("canonical_key"),
+            }
         for c in contexts:
-            c["filename"] = fmap.get(str(c.get("doc_id") or "")) or None
+            m = meta_map.get(str(c.get("doc_id") or ""))
+            if not m:
+                c["filename"] = None
+                continue
+            c["filename"] = m["filename"]
+            if m["legal_status"] is not None:
+                c["legal_status"] = m["legal_status"]
+            if m["tahun"] is not None:
+                c["tahun"] = m["tahun"]
+            if m["promulgation_date"] is not None:
+                c["promulgation_date"] = m["promulgation_date"]
+            if m["effective_date"] is not None and not c.get("effective_date"):
+                c["effective_date"] = m["effective_date"]
+            if m["status_note"] is not None:
+                c["status_note"] = m["status_note"]
+            if m["detail_url"] is not None:
+                c["detail_url"] = m["detail_url"]
+            if m["canonical_key"] is not None:
+                c["canonical_key"] = m["canonical_key"]
     except Exception as e:
-        print(f"Filename lookup for chat sources failed: {e}")
+        print(f"Regulation metadata lookup for chat sources failed: {e}")
+
+
+def _attach_filenames(contexts: List[dict]) -> None:
+    """Backwards-compatible wrapper for _attach_regulation_metadata."""
+    _attach_regulation_metadata(contexts)
 
 
 def _resolve_workspace_report_ids(report_id: str | None) -> list[str]:
@@ -1196,10 +1337,10 @@ def _resolve_workspace_report_ids(report_id: str | None) -> list[str]:
     return ids
 
 
-def list_workspace_references(
+def list_workspace_reference_details(
     user_id, report_id: str | None, excluded: set | None = None
-) -> list[str]:
-    """Return active (non-excluded) internal reference filenames for this workspace."""
+) -> list[dict]:
+    """Return active (non-excluded) internal reference metadata & view/download links."""
     workspace_ids = _resolve_workspace_report_ids(report_id)
     if not workspace_ids:
         return []
@@ -1207,72 +1348,193 @@ def list_workspace_references(
         excluded = get_user_exclusions(user_id)
     try:
         rows = pg_service.query(
-            "SELECT id, doc_id, min(judul) AS judul, min(nomor) AS nomor "
+            "SELECT split_part(id, '_', 2) AS upload_id, min(id) AS sample_id, "
+            "min(doc_id) AS doc_id, min(judul) AS judul, min(nomor) AS nomor, "
+            "min(jenis) AS jenis, max(page_end) AS page_max "
             "FROM chunks "
             "WHERE visibility = 'private' AND user_id = %s::text "
             "AND report_id = ANY(%s) "
-            "GROUP BY id, doc_id",
+            "GROUP BY split_part(id, '_', 2) "
+            "ORDER BY min(judul)",
             (str(user_id), workspace_ids),
         )
     except Exception as e:
-        print(f"Workspace reference list failed: {e}")
+        print(f"Workspace reference details failed: {e}")
         return []
 
     seen: set[str] = set()
-    names: list[str] = []
+    items: list[dict] = []
     for row in rows:
-        if chunk_source_ref(row.get("doc_id"), row["id"]) in excluded:
+        sample_id = row.get("sample_id") or ""
+        if chunk_source_ref(row.get("doc_id"), sample_id) in excluded:
             continue
         name = (row.get("judul") or row.get("nomor") or "Dokumen Internal").strip()
-        if name and name not in seen:
-            seen.add(name)
-            names.append(name)
-    return names
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        upload_id = row.get("upload_id") if str(sample_id).startswith("internal_") else None
+        url = (
+            f"/api/workspaces/{report_id}/references/{upload_id}/file"
+            if report_id and upload_id
+            else None
+        )
+        items.append({
+            "upload_id": upload_id,
+            "judul": name,
+            "jenis": (row.get("jenis") or "Dokumen Internal").strip(),
+            "page_max": row.get("page_max"),
+            "url": url,
+        })
+    return items
+
+
+def list_workspace_references(
+    user_id, report_id: str | None, excluded: set | None = None
+) -> list[str]:
+    """Return active (non-excluded) internal reference filenames for this workspace."""
+    return [item["judul"] for item in list_workspace_reference_details(user_id, report_id, excluded)]
 
 
 def _retrieve_workspace_references(
-    query_vec, user_id, workspace_ids: list[str], excluded: set, limit: int = 6
+    query_vec, user_id, workspace_ids: list[str], excluded: set, limit: int = 12,
+    query_text: str | None = None,
 ) -> List[dict]:
     """Fetch top-matching active private reference chunks scoped to this workspace.
 
-    Ensures workspace-uploaded reference documents (visibility='private',
-    report_id IN workspace_ids) are always surfaced alongside public regulations,
-    even when hybrid_cag short-circuits on a public law or public chunks
-    outnumber private ones in the global RRF pool.
+    Uses hybrid Dense + Sparse (PG FTS) + RRF + CrossEncoder reranking with
+    per-document diversity capping so multi-document queries surface chunks
+    from multiple relevant internal SOPs/policies.
     """
     if not workspace_ids:
         return []
+
+    dense_rows = []
     try:
-        rows = pg_service.query(
-            "SELECT id, doc_id, text, window_context, jenis, nomor, sektor, judul "
+        dense_rows = pg_service.query(
+            "SELECT id, doc_id, text, window_context, jenis, nomor, sektor, judul, "
+            "pasal_number, page_start, page_end "
             "FROM chunks "
             "WHERE visibility = 'private' AND user_id = %s::text "
             "AND report_id = ANY(%s) AND embedding IS NOT NULL "
-            "ORDER BY embedding <=> %s::vector "
-            "LIMIT %s",
-            (user_id, workspace_ids, query_vec, 20),
+            "ORDER BY embedding <=> %s::halfvec "
+            "LIMIT 30",
+            (user_id, workspace_ids, query_vec),
         )
     except Exception as e:
-        print(f"Workspace reference retrieval failed: {e}")
-        return []
+        print(f"Workspace reference dense retrieval failed: {e}")
 
-    refs: List[dict] = []
-    for row in rows:
-        if chunk_source_ref(row.get("doc_id"), row["id"]) in excluded:
-            continue
-        refs.append({
+    sparse_rows = []
+    if query_text:
+        safe_q = query_text.replace('"', '').replace("'", "")
+        safe_q = " OR ".join([w for w in safe_q.split() if len(w) > 2])
+        if safe_q:
+            try:
+                sparse_rows = pg_service.query(
+                    "SELECT id, doc_id, text, window_context, jenis, nomor, sektor, judul, "
+                    "pasal_number, page_start, page_end "
+                    "FROM chunks "
+                    "WHERE visibility = 'private' AND user_id = %s::text "
+                    "AND report_id = ANY(%s) "
+                    "AND content_tsv @@ websearch_to_tsquery('simple', %s) "
+                    "ORDER BY ts_rank_cd(content_tsv, websearch_to_tsquery('simple', %s)) DESC "
+                    "LIMIT 30",
+                    (user_id, workspace_ids, safe_q, safe_q),
+                )
+            except Exception as e:
+                print(f"Workspace reference sparse retrieval failed: {e}")
+
+    chunk_map: dict[str, dict] = {}
+    dense_ranks: dict[str, int] = {}
+    sparse_ranks: dict[str, int] = {}
+
+    def _to_ref(row: dict) -> dict | None:
+        src_ref = chunk_source_ref(row.get("doc_id"), row["id"])
+        if src_ref in excluded:
+            return None
+        upload_id = row["id"].split("_")[1] if str(row["id"]).startswith("internal_") else None
+        return {
             "id": row["id"],
             "doc_id": row.get("doc_id"),
+            "upload_id": upload_id,
+            "source_ref": src_ref,
             "text": _cap_context_text(row.get("window_context") or row.get("text") or ""),
             "jenis": row.get("jenis") or "Dokumen Internal",
             "nomor": row.get("nomor") or "",
             "sektor": row.get("sektor") or "Internal",
             "judul": row.get("judul") or "",
+            "pasal_number": row.get("pasal_number"),
+            "page_start": row.get("page_start"),
+            "page_end": row.get("page_end"),
             "is_workspace_ref": True,
-        })
-        if len(refs) >= limit:
-            break
-    return refs
+        }
+
+    rank = 1
+    for row in dense_rows:
+        ref = _to_ref(row)
+        if not ref:
+            continue
+        cid = ref["id"]
+        dense_ranks[cid] = rank
+        chunk_map[cid] = ref
+        rank += 1
+
+    rank = 1
+    for row in sparse_rows:
+        ref = _to_ref(row)
+        if not ref:
+            continue
+        cid = ref["id"]
+        sparse_ranks[cid] = rank
+        if cid not in chunk_map:
+            chunk_map[cid] = ref
+        rank += 1
+
+    if not chunk_map:
+        return []
+
+    k = 60
+    rrf_scores = {
+        cid: (1.0 / (k + dense_ranks[cid]) if cid in dense_ranks else 0.0)
+        + (1.0 / (k + sparse_ranks[cid]) if cid in sparse_ranks else 0.0)
+        for cid in chunk_map
+    }
+    top_ids = [cid for cid, _ in sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)[:20]]
+    candidates = [chunk_map[cid] for cid in top_ids]
+
+    if query_text and candidates:
+        try:
+            reranker = get_reranker()
+            pairs = [[query_text, c["text"]] for c in candidates]
+            scores = reranker.predict(pairs)
+            for idx, sc in enumerate(scores):
+                candidates[idx]["rerank_score"] = float(sc)
+            candidates = sorted(candidates, key=lambda x: x.get("rerank_score", 0.0), reverse=True)
+        except Exception as e:
+            print(f"Workspace reference reranking failed, keeping RRF order: {e}")
+
+    distinct_docs = {c.get("upload_id") or c.get("judul") for c in candidates}
+    if len(distinct_docs) < 2:
+        return candidates[:limit]
+
+    # Diversity pass: cap at 2 chunks per document when >=3 docs match (3 when 2 docs)
+    per_doc_cap = 2 if len(distinct_docs) >= 3 else 3
+    selected: List[dict] = []
+    selected_ids: set[str] = set()
+    doc_counts: dict[str, int] = {}
+    for c in candidates:
+        dkey = c.get("upload_id") or c.get("judul") or c["id"]
+        if doc_counts.get(dkey, 0) < per_doc_cap:
+            selected.append(c)
+            selected_ids.add(c["id"])
+            doc_counts[dkey] = doc_counts.get(dkey, 0) + 1
+            if len(selected) >= limit:
+                return selected
+    for c in candidates:
+        if c["id"] not in selected_ids:
+            selected.append(c)
+            if len(selected) >= limit:
+                break
+    return selected
 
 
 def _merge_workspace_refs(ws_refs: List[dict], contexts: List[dict]) -> List[dict]:
@@ -1288,31 +1550,40 @@ def _merge_workspace_refs(ws_refs: List[dict], contexts: List[dict]) -> List[dic
     return merged
 
 
-def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=None, hybrid_cag=True, report_id=None, categories=None) -> List[dict]:
+def retrieve_contexts(
+    query: str,
+    current_user: dict,
+    n_results=5,
+    doc_category=None,
+    hybrid_cag=True,
+    report_id=None,
+    categories=None,
+    include_historical: bool = False,
+    include_inactive: bool = False,
+    per_doc_cap: int | None = None,
+) -> List[dict]:
     """Searches Vector DB and returns structured raw dictionaries.
        If hybrid_cag=True, uses RAG to find the best document, then CAG to inject the full text.
-       Enforces FR-17 by strictly filtering out classified documents the user cannot access.
+       Enforces FR-17 / Case 20 fail-closed RBAC and Case 19 version/approval-status isolation.
        B3: report_id narrows the caller's PRIVATE internal chunks to the current
        workspace; None (no workspace) => only public law + the user's
        NULL-report_id legacy private rows, i.e. pre-B3 behavior.
     """
+    if rbac_policy.is_admin_blocked(current_user):
+        return []
+
     report_id = report_id or None   # '' => None (no narrowing); bound as a param below
     user_id = current_user.get("id")
-    role_level = auth.get_role_level(current_user.get("role", "pengguna"))
-    
-    # 1. Build Base Allowed Classifications
-    allowed_klasifikasi = ["Umum"]
-    if role_level >= 2:
-        allowed_klasifikasi.append("Rahasia")
-    if role_level >= 3:
-        allowed_klasifikasi.append("Terbatas")
-        
-    # 2. Fetch Explicit Access Grants & Document Classification Map
-    # (Migration M3: PG. regulations.id is int but chunks.doc_id and
-    # access_grants.doc_id are TEXT -> map keys normalized with str().)
+    role = current_user.get("role", "pengguna")
+
+    # 1. Build Base Allowed Classifications via centralized rbac_policy
+    allowed_klasifikasi = rbac_policy.allowed_db_classifications(role)
+
+    # 2. Fetch Explicit Access Grants & Document Classification/Version Map
+    # Fail CLOSED on DB errors: never default unknown/errored rows to "Umum".
     granted_doc_ids = set()
-    doc_klasifikasi_map = {}
-    # B2: per-user reference-base exclusion set (empty => no-op, current behavior).
+    doc_klasifikasi_map: dict[str, str | None] = {}
+    doc_version_map: dict[str, dict] = {}
     excluded = get_user_exclusions(user_id)
     try:
         # Migration 012: only active grants count, and only 'full' grants feed
@@ -1323,29 +1594,48 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
                 "AND " + grant_policy.active_grant_sql(),
                 (user_id,)):
             if row["permission"] == "full":
-                granted_doc_ids.add(row["doc_id"])
-            
-        for row in pg_service.query("SELECT id, klasifikasi FROM regulations"):
-            doc_klasifikasi_map[str(row["id"])] = row["klasifikasi"] or "Umum"
-    except Exception as e:
-        print(f"Error fetching access grants for context retrieval: {e}")
+                granted_doc_ids.add(str(row["doc_id"]))
 
-    def is_allowed(reg_id: str) -> bool:
+        for row in pg_service.query(
+                "SELECT id, klasifikasi, version_label, approval_status, effective_date FROM regulations"):
+            rid = str(row["id"])
+            doc_klasifikasi_map[rid] = row.get("klasifikasi")
+            eff = row.get("effective_date")
+            doc_version_map[rid] = {
+                "version_label": row.get("version_label") or "v1.0",
+                "approval_status": row.get("approval_status") or "disahkan",
+                "effective_date": eff.isoformat() if hasattr(eff, "isoformat") else eff,
+            }
+    except Exception as e:
+        print(f"Error fetching access grants/classifications (failing closed): {e}")
+        return []
+
+    def is_allowed(reg_id: str | None, visibility: str | None = None) -> bool:
         if not reg_id:
-            return True # Allow edge case for very old unstructured data
-        if reg_id in granted_doc_ids:
+            # Private internal chunks (doc_id IS NULL) are already scoped to user_id in SQL
             return True
-        doc_klas = doc_klasifikasi_map.get(reg_id, "Umum")
+        rid = str(reg_id)
+        if rid in granted_doc_ids:
+            return True
+        doc_klas = doc_klasifikasi_map.get(rid)
+        if not doc_klas:
+            return False  # Fail closed on missing/NULL klasifikasi
         return doc_klas in allowed_klasifikasi
 
     def _touch_grant_only(ctxs):
         """Record last access for docs reachable ONLY through a grant."""
         grant_only = {
             str(c.get("doc_id")) for c in ctxs
-            if str(c.get("doc_id")) in granted_doc_ids
-            and doc_klasifikasi_map.get(str(c.get("doc_id")), "Umum") not in allowed_klasifikasi}
+            if c.get("doc_id") and str(c.get("doc_id")) in granted_doc_ids
+            and doc_klasifikasi_map.get(str(c.get("doc_id"))) not in allowed_klasifikasi}
         if grant_only:
             grant_policy.touch_grants(user_id, grant_only)
+
+    def _tag_version_text(text_val: str, ver_label: str, app_status: str) -> str:
+        if not include_historical:
+            return text_val
+        tag = "[ARSIP / VERSI LAMA" if app_status in ("tidak_berlaku", "dicabut") else "[BERLAKU"
+        return f"{tag} - {ver_label}]\n{text_val}"
 
     # Over-fetch for Post-Retrieval Filtering
     overfetch_n = 50
@@ -1368,7 +1658,12 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
     if doc_category:
         where_sql += " AND doc_category = ANY(%s)"
         where_params.append([doc_category, "UMUM"])
-    where_sql += " AND COALESCE(is_active_law, TRUE) = TRUE"
+    if include_historical:
+        where_sql += " AND COALESCE(approval_status, 'disahkan') IN ('disahkan', 'tidak_berlaku', 'dicabut')"
+    elif include_inactive:
+        where_sql += " AND COALESCE(approval_status, 'disahkan') = 'disahkan'"
+    else:
+        where_sql += " AND COALESCE(is_active_law, TRUE) = TRUE AND COALESCE(approval_status, 'disahkan') = 'disahkan'"
     if categories:
         cat_list = list(categories)
         if "CIVIL_CONTRACT" not in cat_list:
@@ -1378,7 +1673,7 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
         
     contexts = []
     query_vec = embed_query(query)
-    ws_refs = _retrieve_workspace_references(query_vec, user_id, workspace_ids, excluded)
+    ws_refs = _retrieve_workspace_references(query_vec, user_id, workspace_ids, excluded, query_text=query)
 
     if hybrid_cag:
         # 1. RAG Discovery: Find the single most relevant chunk
@@ -1396,7 +1691,7 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
                 "SELECT id, doc_id, jenis, nomor, sektor, judul "
                 "FROM chunks "
                 f"WHERE embedding IS NOT NULL AND {where_sql} "
-                "ORDER BY embedding <=> %s::vector "
+                "ORDER BY embedding <=> %s::halfvec "
                 "LIMIT %s",
                 tuple(where_params) + (query_vec, overfetch_n))
             discovery_rows = cur.fetchall()
@@ -1437,18 +1732,24 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
                 
                 if doc_results:
                     # Reconstruct full text
+                    vmeta = doc_version_map.get(str(best_reg_id), {})
+                    v_label = vmeta.get("version_label") or "v1.0"
+                    app_status = vmeta.get("approval_status") or "disahkan"
                     full_text = "\n".join(r["text"] for r in doc_results)
-                    
+
                     # Safeguard: Limit to ~25,000 characters to avoid exceeding context window
                     if len(full_text) <= 25000:
                         contexts.append({
                             "id": best_reg_id,
                             "doc_id": best_reg_id,
-                            "text": full_text,
+                            "text": _tag_version_text(full_text, v_label, app_status),
                             "jenis": best_top_meta["jenis"] or '',
                             "nomor": best_top_meta["nomor"] or '',
                             "sektor": best_top_meta["sektor"] or '',
-                            "judul": best_top_meta["judul"] or ''
+                            "judul": best_top_meta["judul"] or '',
+                            "version_label": v_label,
+                            "approval_status": app_status,
+                            "effective_date": vmeta.get("effective_date"),
                         })
                         contexts = _merge_workspace_refs(ws_refs, contexts)
                         _attach_filenames(contexts)
@@ -1466,10 +1767,11 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
         conn.execute("SET LOCAL hnsw.ef_search = 100")
         conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")  # see discovery pass above
         cur = conn.execute(
-            "SELECT id, doc_id, text, window_context, jenis, nomor, sektor, judul "
+            "SELECT id, doc_id, text, window_context, jenis, nomor, sektor, judul, "
+            "pasal_number, page_start, page_end, section_path, version_label, approval_status "
             "FROM chunks "
             f"WHERE embedding IS NOT NULL AND {where_sql} "
-            "ORDER BY embedding <=> %s::vector "
+            "ORDER BY embedding <=> %s::halfvec "
             "LIMIT %s",
             tuple(where_params) + (query_vec, overfetch_n))
         dense_rows = cur.fetchall()
@@ -1481,21 +1783,36 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
             
             if not is_allowed(reg_id):
                 continue
-            if chunk_source_ref(reg_id, meta["id"]) in excluded:  # B2
+            src_ref = chunk_source_ref(reg_id, meta["id"])
+            if src_ref in excluded:  # B2
                 continue
                 
             chunk_id = meta["id"]
+            vmeta = doc_version_map.get(str(reg_id), {}) if reg_id else {}
+            v_label = meta.get("version_label") or vmeta.get("version_label") or "v1.0"
+            app_status = meta.get("approval_status") or vmeta.get("approval_status") or "disahkan"
             window_doc = _cap_context_text(meta["window_context"] if meta["window_context"] else meta["text"])
+            window_doc = _tag_version_text(window_doc, v_label, app_status)
+            upload_id = chunk_id.split("_")[1] if str(chunk_id).startswith("internal_") else None
             
             dense_ranks[chunk_id] = dense_rank
             chunk_data[chunk_id] = {
                 "id": chunk_id,
                 "doc_id": meta["doc_id"],
+                "upload_id": upload_id,
+                "source_ref": src_ref,
                 "text": window_doc,
                 "jenis": meta["jenis"] or '',
                 "nomor": meta["nomor"] or '',
                 "sektor": meta["sektor"] or '',
-                "judul": meta["judul"] or ''
+                "judul": meta["judul"] or '',
+                "pasal_number": meta.get("pasal_number"),
+                "page_start": meta.get("page_start"),
+                "page_end": meta.get("page_end"),
+                "section_path": meta.get("section_path"),
+                "version_label": v_label,
+                "approval_status": app_status,
+                "effective_date": vmeta.get("effective_date"),
             }
             dense_rank += 1
 
@@ -1515,41 +1832,68 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
     safe_query = " OR ".join([word for word in safe_query.split() if len(word) > 2])
     
     try:
-        # We fetch extra because we still need to filter by is_allowed
-        sparse_rows = pg_service.query(
-            "SELECT c.id, c.doc_id, c.text, c.window_context, "
-            "r.judul, r.nomor, r.jenis, r.sektor "
+        # Enforce active-law, approval-status, and RBAC SQL filters on sparse FTS too (Cases 19 & 20)
+        granted_list = list(granted_doc_ids)
+        if include_historical:
+            sparse_status_sql = "COALESCE(c.approval_status, 'disahkan') IN ('disahkan', 'tidak_berlaku', 'dicabut')"
+        elif include_inactive:
+            sparse_status_sql = "COALESCE(c.approval_status, 'disahkan') = 'disahkan'"
+        else:
+            sparse_status_sql = "COALESCE(c.is_active_law, TRUE) = TRUE AND COALESCE(c.approval_status, 'disahkan') = 'disahkan'"
+
+        sparse_sql = (
+            "SELECT c.id, c.doc_id, c.text, c.window_context, c.pasal_number, c.page_start, c.page_end, "
+            "c.section_path, c.version_label, c.approval_status, "
+            "r.judul, r.nomor, r.jenis, r.sektor, r.effective_date "
             "FROM chunks c "
             "JOIN regulations r ON r.id::text = c.doc_id "
             "WHERE c.content_tsv @@ websearch_to_tsquery('simple', %s) "
+            "AND c.visibility = 'public' "
+            f"AND {sparse_status_sql} "
+            "AND (r.klasifikasi = ANY(%s) OR r.id::text = ANY(%s)) "
             "ORDER BY ts_rank_cd(c.content_tsv, websearch_to_tsquery('simple', %s)) DESC "
-            "LIMIT %s",
-            (safe_query, safe_query, overfetch_n * 2))
-        
+            "LIMIT %s"
+        )
+        sparse_rows = pg_service.query(
+            sparse_sql,
+            (safe_query, allowed_klasifikasi, granted_list, safe_query, overfetch_n * 2),
+        )
+
         sparse_rank = 1
         for row in sparse_rows:
             chunk_id, doc_id = row["id"], row["doc_id"]
             if not is_allowed(doc_id):
                 continue
-            if chunk_source_ref(doc_id, chunk_id) in excluded:  # B2
+            src_ref = chunk_source_ref(doc_id, chunk_id)
+            if src_ref in excluded:  # B2
                 continue
-                
+
             sparse_ranks[chunk_id] = sparse_rank
-            
-            # If the dense pass didn't find this chunk, we need to populate its data
-            # (2026-09-29 RAG audit: metadata now rides the JOIN above -- the
-            # old per-row regulations query_one was an N+1 through an
-            # unindexable id::text cast, and the INNER JOIN preserves the old
-            # drop-orphan-chunks behavior since orphans have no regulations row.)
+
             if chunk_id not in chunk_data:
+                vmeta = doc_version_map.get(str(doc_id), {}) if doc_id else {}
+                v_label = row.get("version_label") or vmeta.get("version_label") or "v1.0"
+                app_status = row.get("approval_status") or vmeta.get("approval_status") or "disahkan"
+                eff = row.get("effective_date") or vmeta.get("effective_date")
+                upload_id = chunk_id.split("_")[1] if str(chunk_id).startswith("internal_") else None
+                txt = _cap_context_text(row["window_context"] or row["text"])
                 chunk_data[chunk_id] = {
                     "id": chunk_id,
                     "doc_id": doc_id,
-                    "text": _cap_context_text(row["window_context"] or row["text"]),
+                    "upload_id": upload_id,
+                    "source_ref": src_ref,
+                    "text": _tag_version_text(txt, v_label, app_status),
                     "jenis": row["jenis"] or '',
                     "nomor": row["nomor"] or '',
                     "sektor": row["sektor"] or '',
-                    "judul": row["judul"] or ''
+                    "judul": row["judul"] or '',
+                    "pasal_number": row.get("pasal_number"),
+                    "page_start": row.get("page_start"),
+                    "page_end": row.get("page_end"),
+                    "section_path": row.get("section_path"),
+                    "version_label": v_label,
+                    "approval_status": app_status,
+                    "effective_date": eff.isoformat() if hasattr(eff, "isoformat") else eff,
                 }
             sparse_rank += 1
     except Exception as e:
@@ -1597,11 +1941,178 @@ def retrieve_contexts(query: str, current_user: dict, n_results=5, doc_category=
         except Exception as e:
             print(f"Reranking failed, falling back to RRF sort: {e}")
             
-    # Build final context list
-    for cand in candidates[:n_results]:
-        contexts.append(cand)
+    # Build final context list (with optional per-document diversity cap)
+    distinct_docs = {c.get("doc_id") or c.get("judul") for c in candidates if c.get("doc_id") or c.get("judul")}
+    if per_doc_cap and len(distinct_docs) >= 2:
+        selected_ids: set[str] = set()
+        doc_counts: dict[str, int] = {}
+        for cand in candidates:
+            dkey = str(cand.get("doc_id") or cand.get("judul") or cand["id"])
+            if doc_counts.get(dkey, 0) < per_doc_cap:
+                contexts.append(cand)
+                selected_ids.add(cand["id"])
+                doc_counts[dkey] = doc_counts.get(dkey, 0) + 1
+                if len(contexts) >= n_results:
+                    break
+        if len(contexts) < n_results:
+            for cand in candidates:
+                if cand["id"] not in selected_ids:
+                    contexts.append(cand)
+                    if len(contexts) >= n_results:
+                        break
+    else:
+        for cand in candidates[:n_results]:
+            contexts.append(cand)
 
     contexts = _merge_workspace_refs(ws_refs, contexts)
     _attach_filenames(contexts)
     _touch_grant_only(contexts)
     return contexts
+
+
+def list_internal_policy_docs(
+    user_id,
+    report_id: str | None = None,
+    include_global_internal: bool = True,
+    current_user: dict | None = None,
+) -> list[dict]:
+    """List accessible internal SOP/BPP documents for policy conflict & impact analysis."""
+    if current_user is not None and rbac_policy.is_admin_blocked(current_user):
+        return []
+    excluded = get_user_exclusions(user_id)
+    sql = (
+        "SELECT split_part(id, '_', 2) AS upload_id, min(judul) AS judul, "
+        "max(page_end) AS page_max "
+        "FROM chunks "
+        "WHERE visibility = 'private' AND user_id = %s::text AND id LIKE 'internal_%%' "
+    )
+    params: list = [str(user_id)]
+    if report_id and not include_global_internal:
+        sql += "AND report_id = %s "
+        params.append(report_id)
+    elif report_id and include_global_internal:
+        sql += "AND (report_id = %s OR report_id IS NULL) "
+        params.append(report_id)
+    sql += "GROUP BY split_part(id, '_', 2) ORDER BY min(judul)"
+
+    try:
+        rows = pg_service.query(sql, tuple(params))
+    except Exception as exc:
+        print(f"[RAG] list_internal_policy_docs failed: {exc}")
+        return []
+
+    docs: list[dict] = []
+    for row in rows:
+        uid = row.get("upload_id")
+        if not uid:
+            continue
+        ref = f"internal:{uid}"
+        if ref in excluded:
+            continue
+        meta = {}
+        try:
+            meta = pg_service.query_one(
+                "SELECT doc_hierarchy, doc_status, effective_date::text AS effective_date "
+                "FROM workspace_references WHERE upload_id = %s AND user_id = %s::text LIMIT 1",
+                (uid, str(user_id)),
+            ) or {}
+        except Exception:
+            pass
+        docs.append({
+            "source_ref": ref,
+            "upload_id": uid,
+            "title": (row.get("judul") or ref).strip(),
+            "doc_hierarchy": meta.get("doc_hierarchy"),
+            "doc_status": meta.get("doc_status") or "berlaku",
+            "effective_date": meta.get("effective_date"),
+            "page_max": row.get("page_max"),
+        })
+    return docs
+
+
+def fetch_document_provisions(
+    user_id,
+    source_ref: str,
+    report_id: str | None = None,
+    current_user: dict | None = None,
+) -> list[dict]:
+    """Load ordered chunks/provisions for an internal or public source_ref."""
+    if current_user is not None and rbac_policy.is_admin_blocked(current_user):
+        return []
+    excluded = get_user_exclusions(user_id)
+    if source_ref in excluded:
+        return []
+
+    if source_ref.startswith("internal:"):
+        uid = source_ref.split(":", 1)[1]
+        sql = (
+            "SELECT id, text, judul, pasal_number, page_start, page_end, section_path "
+            "FROM chunks WHERE visibility = 'private' AND user_id = %s::text AND id LIKE %s "
+        )
+        params: list = [str(user_id), f"internal_{uid}_%%"]
+        if report_id:
+            sql += "AND (report_id = %s OR report_id IS NULL) "
+            params.append(report_id)
+        sql += "ORDER BY page_start NULLS LAST, id"
+        rows = pg_service.query(sql, tuple(params))
+        meta = {}
+        try:
+            meta = pg_service.query_one(
+                "SELECT doc_hierarchy, doc_status, effective_date::text AS effective_date "
+                "FROM workspace_references WHERE upload_id = %s AND user_id = %s::text LIMIT 1",
+                (uid, str(user_id)),
+            ) or {}
+        except Exception:
+            pass
+        for r in rows:
+            r["doc_hierarchy"] = meta.get("doc_hierarchy")
+            r["doc_status"] = meta.get("doc_status") or "berlaku"
+            r["effective_date"] = meta.get("effective_date")
+        return rows
+
+    if source_ref.startswith("reg:"):
+        doc_id = source_ref.split(":", 1)[1]
+        return pg_service.query(
+            "SELECT id, text, judul, pasal_number, page_start, page_end, section_path "
+            "FROM chunks WHERE doc_id = %s AND visibility = 'public' ORDER BY seq, id",
+            (doc_id,),
+        )
+    return []
+
+
+def retrieve_internal_chunks_by_document(
+    query_texts: list[str],
+    user_id,
+    report_id: str | None = None,
+    per_doc_top_k: int = 3,
+    min_score: float = 0.12,
+    current_user: dict | None = None,
+) -> dict[str, list[dict]]:
+    """Retrieve top-k matching chunks per internal policy document without a global cutoff."""
+    if current_user is not None and rbac_policy.is_admin_blocked(current_user):
+        return {}
+    docs = list_internal_policy_docs(user_id, report_id=report_id, current_user=current_user)
+    if not docs:
+        return {}
+
+    q_tokens = {
+        tok
+        for q in query_texts
+        for tok in re.findall(r"[a-z0-9]+", (q or "").lower())
+        if len(tok) >= 3
+    }
+    grouped: dict[str, list[dict]] = {}
+    for doc in docs:
+        ref = doc["source_ref"]
+        provs = fetch_document_provisions(user_id, ref, report_id=report_id, current_user=current_user)
+        scored = []
+        for p in provs:
+            ctoks = set(re.findall(r"[a-z0-9]+", (p.get("text") or "").lower()))
+            hits = len(ctoks & q_tokens)
+            score = hits / max(1, min(len(q_tokens), 12))
+            if score >= min_score:
+                scored.append({**p, "score": round(score, 4)})
+        scored.sort(key=lambda x: x["score"], reverse=True)
+        if scored:
+            grouped[ref] = scored[:per_doc_top_k]
+    return grouped

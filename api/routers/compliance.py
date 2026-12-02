@@ -7,7 +7,7 @@ from typing import Optional, Any, Callable
 from pydantic import BaseModel, field_validator
 import auth
 from fastapi.concurrency import run_in_threadpool
-from services import pg_service, rate_limit
+from services import pg_service, rate_limit, rbac_policy, prompt_guard
 from services import favorability
 from services.llm_client import call_llm, extract_json
 
@@ -41,8 +41,9 @@ async def upload_document(
     klasifikasi: str = Form("Umum"),
     current_user: dict = Depends(auth.require_role("manajer"))
 ):
-    if not file.filename.endswith('.pdf'):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+    fname_lower = (file.filename or "").lower()
+    if not (fname_lower.endswith('.pdf') or fname_lower.endswith('.docx')):
+        raise HTTPException(status_code=400, detail="Only PDF and DOCX files are supported.")
         
     MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
     # check file size without reading into memory completely if possible
@@ -70,11 +71,11 @@ async def upload_document(
         shutil.copyfileobj(file.file, buffer)
         
     try:
-        # ── Proceed with Saving Metadata (schema owned by migrations/) ───────
+        # â”€â”€ Proceed with Saving Metadata (schema owned by migrations/) â”€â”€â”€â”€â”€â”€â”€
                       
         # Generate ID and Metadata
         doc_id = unique_prefix
-        judul = clean_filename.replace('.pdf', '')
+        judul = re.sub(r'\.(pdf|docx)$', '', clean_filename, flags=re.IGNORECASE)
         nomor = f"CUSTOM-{doc_id}"
         
         if doc_type == "internal":
@@ -193,6 +194,28 @@ def _fetch_doc_chunks(reg_id, nomor):
 # Auth hardening (2026-10-14, D2/P7): these LLM endpoints used to be open to the
 # internet. /analyze and /analyze-pasals need a logged-in user (any role, incl.
 # insinyur ti: the engineer monitoring drawer calls them) plus a per-user rate limit.
+def _enforce_reg_rbac(current_user: dict, reg_id: Optional[str], nomor: Optional[str]) -> None:
+    """Fail-closed RBAC check for /analyze and /analyze-pasals (Case 20)."""
+    if rbac_policy.is_admin_blocked(current_user):
+        raise HTTPException(status_code=403, detail="Admin sistem tidak memiliki kewenangan mengakses konten dokumen.")
+    rows = []
+    try:
+        if reg_id:
+            rows = pg_service.query(
+                "SELECT id, klasifikasi, status FROM regulations WHERE id::text = %s",
+                (str(reg_id),),
+            )
+        elif nomor:
+            rows = pg_service.query(
+                "SELECT id, klasifikasi, status FROM regulations WHERE nomor = %s",
+                (str(nomor),),
+            )
+    except Exception:
+        raise HTTPException(status_code=403, detail="Anda tidak memiliki akses ke dokumen ini.")
+    if rows and not any(rbac_policy.can_access_regulation(current_user, r, require_full_grant=True) for r in rows):
+        raise HTTPException(status_code=403, detail="Anda tidak memiliki akses ke dokumen ini.")
+
+
 @router.post("/analyze")
 async def analyze_document(
     req: AnalyzeRequest,
@@ -200,6 +223,7 @@ async def analyze_document(
     _rl: dict = Depends(rate_limit.llm_rate_limit("analyze")),
 ):
     """Analyzes a document from regulation chunks + LLM for overview and status."""
+    _enforce_reg_rbac(current_user, req.reg_id, req.nomor)
     
     # Step 1: Fetch all chunks for this specific document
     # Prefer reg_id (unique) but fall back to nomor if not available
@@ -235,7 +259,7 @@ async def analyze_document(
                 outline.append({"type": "bab", "text": entry})
                 seen.add(entry)
         
-        # Detect Pasal headers — track the max number found
+        # Detect Pasal headers â€” track the max number found
         pasal_match = re.search(r'Pasal\s+(\d+)', chunk, re.IGNORECASE)
         if pasal_match:
             num = int(pasal_match.group(1))
@@ -249,16 +273,21 @@ async def analyze_document(
 
     # Step 3: Take sample text for LLM (first 6 chunks ≈ 3500 chars)
     sample_text = "\n---\n".join(chunks[:6])[:3500]
-    
+    inj_hits = prompt_guard.detect_injection(sample_text)
+    if inj_hits:
+        prompt_guard.audit_injection_attempt(current_user.get("id"), inj_hits, f"analyze:{req.reg_id or req.nomor}")
+    wrapped_sample = prompt_guard.wrap_untrusted_data(sample_text, f"regulation:{req.nomor}")
+
     system_prompt = (
+        prompt_guard.ANTI_INJECTION_DIRECTIVE + "\n\n"
         "Anda adalah analis hukum OJK Indonesia. Berikan analisis singkat dan akurat dalam format JSON yang ketat. "
         "Jangan menambahkan teks di luar JSON."
     )
-    
+
     user_prompt = (
         f"Analisis dokumen hukum berikut:\n"
         f"Judul: {req.judul}\nNomor: {req.nomor}\n\n"
-        f"TEKS DOKUMEN:\n{sample_text}\n\n"
+        f"TEKS DOKUMEN:\n{wrapped_sample}\n\n"
         f"Kembalikan HANYA JSON berikut (tanpa markdown, tanpa kode blok):\n"
         '{"overview": "ringkasan 2-3 kalimat", '
         '"dicabut": ["nama peraturan yang dicabut jika ada, atau array kosong"], '
@@ -274,12 +303,12 @@ async def analyze_document(
     dicabut = []
     diubah_dengan = []
     
+    llm_usage: dict = {}
     try:
-        # call_llm is blocking `requests` code; awaited in a worker thread so
-        # the single-threaded event loop keeps serving everyone else while the
-        # LLM call runs (previously froze the whole backend for the call's
-        # duration — healthz included; bug_reports.md 2026-10-07).
-        raw_content = await run_in_threadpool(call_llm, messages_llm, temperature=0.1, timeout=60)
+        from services.llm_client import track_llm_usage
+        from services.qa_audit_service import record_qa_audit
+        with track_llm_usage() as llm_usage:
+            raw_content = await run_in_threadpool(call_llm, messages_llm, temperature=0.1, timeout=60)
         parsed = extract_json(raw_content)
         overview = parsed.get("overview", overview)
         dicabut = parsed.get("dicabut", [])
@@ -288,12 +317,26 @@ async def analyze_document(
         raise
     except Exception as e:
         print(f"LLM analysis error: {e}")
-    
+
+    from services.qa_audit_service import record_qa_audit
+    audit_id = await run_in_threadpool(
+        record_qa_audit,
+        user=current_user,
+        flow_type="analyze",
+        doc_id=req.reg_id or req.nomor,
+        question_text=f"Analyze regulation: {req.nomor} - {req.judul}".strip(),
+        answer_text=json.dumps({"overview": overview, "dicabut": dicabut, "diubah_dengan": diubah_dengan}, ensure_ascii=False),
+        model_name=llm_usage.get("model_name"),
+        tokens_used=llm_usage.get("tokens_used") or None,
+        latency_ms=llm_usage.get("latency_ms") or None,
+    )
+
     return {
         "total_pasal": max_pasal_num,
         "overview": overview,
         "status": {"dicabut": dicabut, "diubah_dengan": diubah_dengan},
-        "outline": outline
+        "outline": outline,
+        "audit_id": audit_id,
     }
 
 @router.post("/analyze-pasals")
@@ -306,6 +349,7 @@ async def analyze_pasals(
     Deep analysis: uses LLM to analyze each Pasal individually,
     producing status, perbandingan (comparison), and hubungan (hierarchy).
     """
+    _enforce_reg_rbac(current_user, req.reg_id, req.nomor)
     try:
         rows = _fetch_doc_chunks(req.reg_id, req.nomor)
         chunks = [r["text"] for r in rows]
@@ -316,7 +360,7 @@ async def analyze_pasals(
     if not chunks:
         return {"pasals": [], "error": "Tidak ada data untuk dokumen ini."}
 
-    # ── Build pasal map: {pasal_num (int): text (str)} ──
+    # â”€â”€ Build pasal map: {pasal_num (int): text (str)} â”€â”€
     pasal_texts: dict[int, str] = {}
     for chunk in chunks:
         m = re.search(r'Pasal\s+(\d+)', chunk, re.IGNORECASE)
@@ -330,19 +374,21 @@ async def analyze_pasals(
     if not sorted_pasals:
         return {"pasals": [], "error": "Tidak dapat mengekstrak Pasal dari dokumen ini."}
 
-    # ── Build LLM prompt ──
+    # â”€â”€ Build LLM prompt â”€â”€
     doc_text = ""
     for num, text in sorted_pasals:
         doc_text += f"\nPasal {num}:\n{text[:380]}\n---\n"
 
     system_prompt = (
+        prompt_guard.ANTI_INJECTION_DIRECTIVE + "\n\n"
         "Anda adalah analis regulasi di Indonesia yang sangat teliti dan akurat. "
         "Selalu jawab dalam Bahasa Indonesia. Jangan menambahkan teks di luar JSON."
     )
+    wrapped_doc_text = prompt_guard.wrap_untrusted_data(doc_text, f"regulation:{req.nomor}")
     user_prompt = (
         f"Analisis regulasi berikut secara mendalam:\n"
         f"Judul: {req.judul}\nNomor: {req.nomor}\n\n"
-        f"TEKS REGULASI:\n{doc_text}\n\n"
+        f"TEKS REGULASI:\n{wrapped_doc_text}\n\n"
         f"Untuk SETIAP Pasal di atas, berikan analisis dalam format JSON strict berikut "
         f"(kembalikan HANYA array JSON, tanpa teks tambahan):\n"
         '[{"pasal":"Pasal 1","status":"Tidak Berubah",'
@@ -354,18 +400,21 @@ async def analyze_pasals(
     )
 
     try:
+        from services.llm_client import track_llm_usage
+        from services.qa_audit_service import record_qa_audit
         # Same event-loop protection as /analyze: the deep per-pasal call is
         # the longest LLM round trip in the drawer (timeout=180, plus the
         # retry chain) and must not freeze other users' requests.
-        raw = await run_in_threadpool(
-            call_llm,
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user",   "content": user_prompt},
-            ],
-            temperature=0.1,
-            timeout=180,
-        )
+        with track_llm_usage() as llm_usage:
+            raw = await run_in_threadpool(
+                call_llm,
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user",   "content": user_prompt},
+                ],
+                temperature=0.1,
+                timeout=180,
+            )
 
         # The LLM might return an object {"pasals":[...]} OR a bare array [...]
         # (M4: extract_json also survives prose around the JSON body)
@@ -384,7 +433,19 @@ async def analyze_pasals(
             if m:
                 item["isi_teks"] = pasal_map.get(int(m.group()), "")[:350]
 
-        return {"pasals": items}
+        audit_id = await run_in_threadpool(
+            record_qa_audit,
+            user=current_user,
+            flow_type="analyze_pasals",
+            doc_id=req.reg_id or req.nomor,
+            question_text=f"Analyze pasals: {req.nomor} - {req.judul}".strip(),
+            answer_text=json.dumps({"pasals_count": len(items), "pasals": items}, ensure_ascii=False),
+            model_name=llm_usage.get("model_name"),
+            tokens_used=llm_usage.get("tokens_used") or None,
+            latency_ms=llm_usage.get("latency_ms") or None,
+        )
+
+        return {"pasals": items, "audit_id": audit_id}
 
     except json.JSONDecodeError as e:
         print(f"JSON parse error in analyze-pasals: {e}\nRaw: {raw[:300]}")
@@ -394,21 +455,50 @@ async def analyze_pasals(
         return {"pasals": [], "error": str(e)}
 
 
+_FTS_STOPWORDS = frozenset({
+    "yang", "dan", "atau", "dengan", "untuk", "dalam", "pada", "dari", "oleh",
+    "para", "pihak", "pertama", "kedua", "perjanjian", "kontrak", "pasal", "ayat",
+    "sebagai", "sebagaimana", "dimaksud", "tersebut", "adalah", "akan", "dapat",
+    "wajib", "harus", "tidak", "jika", "apabila", "bahwa", "secara", "atas",
+    "bagi", "sesuai", "ketentuan", "berlaku", "lain", "lainnya", "serta", "maupun",
+    "this", "that", "with", "from", "shall", "will", "have", "been", "party",
+    "parties", "agreement", "contract", "clause", "article", "section",
+})
+
+
+def _build_fts_or_query(text: str, max_terms: int = 12) -> str:
+    """Build a clean PostgreSQL websearch_to_tsquery OR string from clause text."""
+    tokens = re.findall(r"[A-Za-z0-9]{3,}", text or "")
+    seen: set[str] = set()
+    kept: list[str] = []
+    for tok in tokens:
+        low = tok.lower()
+        if low in _FTS_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        kept.append(low)
+        if len(kept) >= max_terms:
+            break
+    return " OR ".join(kept)
+
+
 def _rerank_candidate_regulations(
     desc: str,
     candidates: list[dict],
     min_score: Optional[float] = None,
-    max_keep: int = 5,
+    max_keep: int = 3,
 ) -> list[dict]:
-    """Filter/rank borderline regulation candidates (0.20 <= dist < COSINE_THRESHOLD)
-    using the local CrossEncoder reranker instead of a per-clause LLM call.
+    """Rank regulation candidates using the CrossEncoder reranker and keep top-K.
 
+    Uses rank-only Top-K by default (letting the LLM verifier filter out
+    non-governing regulations) unless RERANKER_MIN_SCORE is explicitly set.
     Falls back to distance-sorted top-3 candidates if the reranker is unavailable.
     """
     if not candidates:
         return []
     if min_score is None:
-        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "0.0"))
+        env_min = os.environ.get("RERANKER_MIN_SCORE", "").strip()
+        min_score = float(env_min) if env_min else None
     try:
         from services.rag_service import get_reranker
         reranker = get_reranker()
@@ -421,7 +511,7 @@ def _rerank_candidate_regulations(
         )
         kept = []
         for c, score in scored:
-            if float(score) >= min_score:
+            if min_score is None or float(score) >= min_score:
                 c["rerank_score"] = float(score)
                 kept.append(c)
                 if len(kept) >= max_keep:
@@ -429,7 +519,7 @@ def _rerank_candidate_regulations(
         return kept
     except Exception as e:
         print(f"  [Reranker] Falling back to cosine order: {e}")
-        return sorted(candidates, key=lambda c: float(c["row"]["dist"]))[:3]
+        return sorted(candidates, key=lambda c: float(c["row"]["dist"]))[:max_keep]
 
 
 def _fetch_clause_candidates(
@@ -443,7 +533,7 @@ def _fetch_clause_candidates(
     contract_categories=None,
     precomputed_vec=None,
 ) -> Optional[dict]:
-    """Fetch PG vector candidates for one clause and split into auto_keep vs need_check."""
+    """Fetch hybrid (dense vector + sparse FTS RRF) candidates with soft category fallback."""
     pasal_label = c.get("pasal", "Pasal")
     desc = c.get("deskripsi", "")
     if not desc or len(desc) < 10:
@@ -458,40 +548,89 @@ def _fetch_clause_candidates(
         from services.embed_service import embed_query
         query_vec = embed_query(search_query)
     cat_filter = list(contract_categories) if contract_categories else None
+    fts_query = _build_fts_or_query(desc)
+
     with pg_service.get_conn() as conn:
         conn.execute("SET LOCAL hnsw.ef_search = 100")
         conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
         if cat_filter:
             pub_cur = conn.execute(
                 "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
-                "c.embedding <=> %s::vector AS dist, "
+                "c.embedding <=> %s::halfvec AS dist, "
                 "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
                 "FROM chunks c "
                 "LEFT JOIN regulations r ON r.id::text = c.doc_id "
                 "WHERE c.embedding IS NOT NULL "
                 "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                "AND COALESCE(c.visibility, 'public') = 'public' "
                 "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
-                "AND c.doc_category = ANY(%s) AND c.category_code = ANY(%s) "
-                "ORDER BY c.embedding <=> %s::vector LIMIT 8",
+                "AND (c.doc_category IS NULL OR c.doc_category = ANY(%s)) AND c.category_code = ANY(%s) "
+                "ORDER BY c.embedding <=> %s::halfvec LIMIT 8",
                 (query_vec, [doc_cat, "UMUM", "regulations"], cat_filter, query_vec))
+            pub_rows = pub_cur.fetchall()
+            # Soft category filter: if fewer than 3 rows pass COSINE_THRESHOLD,
+            # fall back to an unfiltered vector search so cross-cutting laws aren't missed.
+            within_cat = [r for r in pub_rows if float(r["dist"]) < COSINE_THRESHOLD]
+            if len(within_cat) < 3:
+                fallback_cur = conn.execute(
+                    "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
+                    "c.embedding <=> %s::halfvec AS dist, "
+                    "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
+                    "FROM chunks c "
+                    "LEFT JOIN regulations r ON r.id::text = c.doc_id "
+                    "WHERE c.embedding IS NOT NULL "
+                    "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                    "AND COALESCE(c.visibility, 'public') = 'public' "
+                    "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
+                    "AND (c.doc_category IS NULL OR c.doc_category = ANY(%s)) "
+                    "ORDER BY c.embedding <=> %s::halfvec LIMIT 8",
+                    (query_vec, [doc_cat, "UMUM", "regulations"], query_vec))
+                seen_pub = {r["id"] for r in pub_rows}
+                for r in fallback_cur.fetchall():
+                    if r["id"] not in seen_pub:
+                        seen_pub.add(r["id"])
+                        pub_rows.append(r)
         else:
             pub_cur = conn.execute(
                 "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
-                "c.embedding <=> %s::vector AS dist, "
+                "c.embedding <=> %s::halfvec AS dist, "
                 "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
                 "FROM chunks c "
                 "LEFT JOIN regulations r ON r.id::text = c.doc_id "
                 "WHERE c.embedding IS NOT NULL "
                 "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                "AND COALESCE(c.visibility, 'public') = 'public' "
                 "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
-                "AND c.doc_category = ANY(%s) "
-                "ORDER BY c.embedding <=> %s::vector LIMIT 8",
+                "AND (c.doc_category IS NULL OR c.doc_category = ANY(%s)) "
+                "ORDER BY c.embedding <=> %s::halfvec LIMIT 8",
                 (query_vec, [doc_cat, "UMUM", "regulations"], query_vec))
-        pub_rows = pub_cur.fetchall()
+            pub_rows = pub_cur.fetchall()
+
+        # Sparse FTS retrieval on chunks.content_tsv for exact legal terms
+        fts_rows = []
+        if fts_query:
+            try:
+                fts_cur = conn.execute(
+                    "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
+                    "COALESCE(c.embedding <=> %s::halfvec, 0.50) AS dist, "
+                    "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
+                    "FROM chunks c "
+                    "LEFT JOIN regulations r ON r.id::text = c.doc_id "
+                    "WHERE c.content_tsv @@ websearch_to_tsquery('simple', %s) "
+                    "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                    "AND COALESCE(c.visibility, 'public') = 'public' "
+                    "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
+                    "AND (c.doc_category IS NULL OR c.doc_category = ANY(%s)) "
+                    "ORDER BY ts_rank_cd(c.content_tsv, websearch_to_tsquery('simple', %s)) DESC "
+                    "LIMIT 6",
+                    (query_vec, fts_query, [doc_cat, "UMUM", "regulations"], fts_query))
+                fts_rows = fts_cur.fetchall()
+            except Exception as _fts_err:
+                print(f"  [Compliance FTS] Skipped sparse retrieval: {_fts_err}")
 
         int_cur = conn.execute(
             "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
-            "c.embedding <=> %s::vector AS dist, "
+            "c.embedding <=> %s::halfvec AS dist, "
             "NULL::integer AS regulation_id, 'berlaku' AS legal_status, "
             "NULL::text AS status_note, NULL::timestamptz AS last_verified_at, NULL::text AS detail_url "
             "FROM chunks c "
@@ -499,24 +638,46 @@ def _fetch_clause_candidates(
             "AND c.visibility = 'private' AND c.user_id = %s::text "
             "AND c.doc_id IS NULL AND c.id LIKE 'internal\\_%%' "
             "AND (c.report_id IS NULL OR c.report_id = %s) "
-            "ORDER BY c.embedding <=> %s::vector LIMIT 5",
+            "ORDER BY c.embedding <=> %s::halfvec LIMIT 5",
             (query_vec, uid, report_id, query_vec))
         int_rows = int_cur.fetchall()
 
-        seen_ids = set()
-        sr_rows = []
-        for r in int_rows + pub_rows:
-            if r["id"] not in seen_ids:
-                seen_ids.add(r["id"])
-                sr_rows.append(r)
-
     from services.rag_service import chunk_source_ref
-    sr_rows = [r for r in sr_rows
-               if chunk_source_ref(r["doc_id"], r["id"]) not in excluded]
 
+    # Reciprocal Rank Fusion (RRF) across dense (internal + public) and sparse FTS hits
+    rrf_scores: dict[Any, float] = {}
+    row_by_id: dict[Any, dict] = {}
+    fts_ids: set[Any] = set()
+
+    dense_list = int_rows + pub_rows
+    for rank, r in enumerate(dense_list, start=1):
+        if chunk_source_ref(r["doc_id"], r["id"]) in excluded:
+            continue
+        cid = r["id"]
+        if cid not in row_by_id:
+            row_by_id[cid] = r
+        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (60.0 + rank))
+
+    for rank, r in enumerate(fts_rows, start=1):
+        if chunk_source_ref(r["doc_id"], r["id"]) in excluded:
+            continue
+        cid = r["id"]
+        fts_ids.add(cid)
+        if cid not in row_by_id:
+            row_by_id[cid] = r
+        rrf_scores[cid] = rrf_scores.get(cid, 0.0) + (1.0 / (60.0 + rank))
+
+    # Keep dense hits within COSINE_THRESHOLD plus top-4 FTS hits (exact legal terms)
     within_thresh = []
-    for row in sr_rows:
-        if float(row["dist"]) < COSINE_THRESHOLD:
+    fts_kept = 0
+    for cid in sorted(row_by_id.keys(), key=lambda k: rrf_scores.get(k, 0.0), reverse=True):
+        row = row_by_id[cid]
+        dist_val = float(row["dist"])
+        in_dense_thresh = dist_val < COSINE_THRESHOLD
+        in_fts_budget = (cid in fts_ids) and (fts_kept < 4)
+        if in_dense_thresh or in_fts_budget:
+            if not in_dense_thresh and in_fts_budget:
+                fts_kept += 1
             within_thresh.append({
                 "row": row,
                 "text": row["text"],
@@ -584,7 +745,7 @@ def _finalize_clause_context(
         if amended_by:
             labels = ", ".join(a.get("canonical_key") or "" for a in amended_by if a.get("canonical_key"))
             amend_note = f"\n[Catatan Perubahan: {legal_status.upper()} oleh {labels}]"
-        relevant_refs.append(f"--- {cand['reg_name']} ({legal_status}) ---{amend_note}\n{cand['text'][:700]}")
+        relevant_refs.append(f"--- {cand['reg_name']} ({legal_status}) ---{amend_note}\n{cand['text'][:450]}")
 
     return {
         "pasal_label": pasal_label,
@@ -605,7 +766,7 @@ def _batch_retrieve_clause_contexts(
     report_id: Optional[str],
     contract_categories=None,
     min_score: Optional[float] = None,
-    max_keep: int = 5,
+    max_keep: int = 3,
 ) -> list[tuple[int, Optional[dict]]]:
     """Retrieve contexts for all clauses with:
     1. Parallel PG vector queries (max_workers=8)
@@ -616,7 +777,8 @@ def _batch_retrieve_clause_contexts(
         return []
 
     if min_score is None:
-        min_score = float(os.environ.get("RERANKER_MIN_SCORE", "0.0"))
+        env_min = os.environ.get("RERANKER_MIN_SCORE", "").strip()
+        min_score = float(env_min) if env_min else None
 
     def _fetch_worker(args):
         idx, (c, vec) = args
@@ -632,7 +794,7 @@ def _batch_retrieve_clause_contexts(
         for item in executor.map(_fetch_worker, enumerate(zip(clauses_to_check, clause_vecs))):
             fetched.append(item)
 
-    # ── Batched CrossEncoder rerank across all clauses in ONE forward pass ───
+    # â”€â”€ Batched CrossEncoder rerank across all clauses in ONE forward pass â”€â”€â”€
     all_pairs: list[list[str]] = []
     pair_slices: dict[int, tuple[int, int]] = {}
     for idx, info in fetched:
@@ -672,7 +834,7 @@ def _batch_retrieve_clause_contexts(
             )
             kept_checked = []
             for c, score in scored:
-                if float(score) >= min_score:
+                if min_score is None or float(score) >= min_score:
                     c["rerank_score"] = float(score)
                     kept_checked.append(c)
                     if len(kept_checked) >= max_keep:
@@ -687,7 +849,7 @@ def _batch_retrieve_clause_contexts(
             if reg_id is not None:
                 all_reg_ids.add(reg_id)
 
-    # ── Single deduplicated amendment-chain lookup ───────────────────────────
+    # â”€â”€ Single deduplicated amendment-chain lookup â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     amendment_map: dict = {}
     if all_reg_ids:
         from services.freshness.live_verifier import get_amendment_chain
@@ -740,34 +902,36 @@ def _retrieve_clause_context(
         if cat_filter:
             pub_cur = conn.execute(
                 "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
-                "c.embedding <=> %s::vector AS dist, "
+                "c.embedding <=> %s::halfvec AS dist, "
                 "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
                 "FROM chunks c "
                 "LEFT JOIN regulations r ON r.id::text = c.doc_id "
                 "WHERE c.embedding IS NOT NULL "
                 "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                "AND COALESCE(c.visibility, 'public') = 'public' "
                 "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
-                "AND c.doc_category = ANY(%s) AND c.category_code = ANY(%s) "
-                "ORDER BY c.embedding <=> %s::vector LIMIT 8",
+                "AND (c.doc_category IS NULL OR c.doc_category = ANY(%s)) AND c.category_code = ANY(%s) "
+                "ORDER BY c.embedding <=> %s::halfvec LIMIT 8",
                 (query_vec, [doc_cat, "UMUM", "regulations"], cat_filter, query_vec))
         else:
             pub_cur = conn.execute(
                 "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
-                "c.embedding <=> %s::vector AS dist, "
+                "c.embedding <=> %s::halfvec AS dist, "
                 "r.id AS regulation_id, r.legal_status, r.status_note, r.last_verified_at, r.detail_url "
                 "FROM chunks c "
                 "LEFT JOIN regulations r ON r.id::text = c.doc_id "
                 "WHERE c.embedding IS NOT NULL "
                 "AND COALESCE(c.is_active_law, TRUE) = TRUE "
+                "AND COALESCE(c.visibility, 'public') = 'public' "
                 "AND (c.doc_id IS NULL OR COALESCE(r.legal_status, 'berlaku') IN ('berlaku', 'diubah', 'dicabut_sebagian')) "
-                "AND c.doc_category = ANY(%s) "
-                "ORDER BY c.embedding <=> %s::vector LIMIT 8",
+                "AND (c.doc_category IS NULL OR c.doc_category = ANY(%s)) "
+                "ORDER BY c.embedding <=> %s::halfvec LIMIT 8",
                 (query_vec, [doc_cat, "UMUM", "regulations"], query_vec))
         pub_rows = pub_cur.fetchall()
 
         int_cur = conn.execute(
             "SELECT c.id, c.doc_id, c.text, c.jenis, c.nomor, c.sektor, "
-            "c.embedding <=> %s::vector AS dist, "
+            "c.embedding <=> %s::halfvec AS dist, "
             "NULL::integer AS regulation_id, 'berlaku' AS legal_status, "
             "NULL::text AS status_note, NULL::timestamptz AS last_verified_at, NULL::text AS detail_url "
             "FROM chunks c "
@@ -775,7 +939,7 @@ def _retrieve_clause_context(
             "AND c.visibility = 'private' AND c.user_id = %s::text "
             "AND c.doc_id IS NULL AND c.id LIKE 'internal\\_%%' "
             "AND (c.report_id IS NULL OR c.report_id = %s) "
-            "ORDER BY c.embedding <=> %s::vector LIMIT 5",
+            "ORDER BY c.embedding <=> %s::halfvec LIMIT 5",
             (query_vec, uid, report_id, query_vec))
         int_rows = int_cur.fetchall()
 
@@ -846,7 +1010,7 @@ def _retrieve_clause_context(
                 if amended_by:
                     labels = ", ".join(a.get("canonical_key") or "" for a in amended_by if a.get("canonical_key"))
                     amend_note = f"\n[Catatan Perubahan: {legal_status.upper()} oleh {labels}]"
-                relevant_refs.append(f"--- {cand['reg_name']} ({legal_status}) ---{amend_note}\n{cand['text'][:700]}")
+                relevant_refs.append(f"--- {cand['reg_name']} ({legal_status}) ---{amend_note}\n{cand['text'][:450]}")
 
     return {
         "pasal_label": pasal_label,
@@ -921,11 +1085,11 @@ def _build_clause_result(ctx: dict, ans: dict) -> dict:
         "pasal": ctx["pasal_label"],
         "isi_pasal": ctx["desc"],
         "status": status_final,
-        "pasal_regulasi_terkait": ans.get("pasal_regulasi_terkait", ""),
+        "pasal_regulasi_terkait": "" if status_final == "TIDAK DIATUR" else ans.get("pasal_regulasi_terkait", ""),
         "penjelasan": ans.get("penjelasan", "Gagal diverifikasi"),
         "rekomendasi": ans.get("rekomendasi", ""),
         "ai_analysis": ans.get("ai_analysis", ""),
-        "supporting_regulations": ctx["supporting_regulations"],
+        "supporting_regulations": [] if status_final == "TIDAK DIATUR" else ctx["supporting_regulations"],
         "violation_sources": violation_sources,
         "violated_rules": violated_rules,
         "violated_rule_categories": violated_rule_categories,
@@ -994,17 +1158,18 @@ def _verify_single_clause(
         "2. Kesesuaian: Apakah klausul ini SECARA EKSPLISIT diatur, dilarang, atau diwajibkan oleh satu atau lebih regulasi / dokumen internal di atas?\n"
         "   Jika melanggar atau terkait dengan LEBIH DARI SATU regulasi atau dokumen internal, sebutkan SEMUANYA secara eksplisit (pisahkan dengan '; ').\n"
         "3. Risiko: Identifikasi seluruh risiko hukum & ketidaksesuaian prosedur internal secara konkret.\n"
-        "4. Verdict: Berikan satu dari tiga status:\n"
-        "   - SESUAI: klausul patuh dan tidak berisiko\n"
-        "   - BERESIKO: klausul perlu perbaikan atau klarifikasi\n"
-        "   - FATAL: klausul melanggar ketentuan wajib regulasi\n\n"
+        "4. Verdict: Berikan satu dari empat status:\n"
+        "   - SESUAI: klausul patuh terhadap regulasi yang relevan dan tidak berisiko\n"
+        "   - BERESIKO: klausul perlu perbaikan atau klarifikasi terhadap regulasi\n"
+        "   - FATAL: klausul melanggar ketentuan wajib regulasi\n"
+        "   - TIDAK DIATUR: TIDAK ADA regulasi di atas yang benar-benar mengatur topik klausul ini\n\n"
 
         + favorability.position_prompt_block(pihak_kita_nama or pihak_1, peran_kita) +
 
         "Kembalikan HANYA JSON berikut (tanpa markdown, tanpa teks lain):\n"
         '{\n'
-        '  "status": "SESUAI" | "BERESIKO" | "FATAL",\n'
-        '  "violation_sources": ["external_regulation" dan/atau "internal_policy" — kosongkan [] jika SESUAI],\n'
+        '  "status": "SESUAI" | "BERESIKO" | "FATAL" | "TIDAK DIATUR",\n'
+        '  "violation_sources": ["external_regulation" dan/atau "internal_policy" â€” kosongkan [] jika SESUAI],\n'
         '  "violated_rules": ["judul aturan internal yang dilanggar jika ada, atau []"],\n'
         '  "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
         '  "penjelasan": "penjelasan spesifik 1-2 kalimat merujuk regulasi",\n'
@@ -1023,7 +1188,9 @@ def _verify_single_clause(
         raw_v = call_llm(
             [{"role": "user", "content": prompt_verify}],
             temperature=0.1,
-            timeout=90
+            timeout=45,
+            max_attempts=2,
+            thinking=False,
         )
         ans = extract_json(raw_v)
         return _build_clause_result(ctx, ans)
@@ -1106,10 +1273,11 @@ def verify_clauses_batch(
         "2. Kesesuaian: Apakah klausul item tersebut SECARA EKSPLISIT diatur, dilarang, atau diwajibkan oleh satu atau lebih regulasi / dokumen internal pada item tersebut?\n"
         "   Jika melanggar atau terkait dengan LEBIH DARI SATU regulasi atau dokumen internal, sebutkan SEMUANYA secara eksplisit (pisahkan dengan '; ').\n"
         "3. Risiko: Identifikasi seluruh risiko hukum & ketidaksesuaian prosedur internal secara konkret.\n"
-        "4. Verdict: Berikan satu dari tiga status:\n"
-        "   - SESUAI: klausul patuh dan tidak berisiko\n"
-        "   - BERESIKO: klausul perlu perbaikan atau klarifikasi\n"
-        "   - FATAL: klausul melanggar ketentuan wajib regulasi\n\n"
+        "4. Verdict: Berikan satu dari empat status:\n"
+        "   - SESUAI: klausul patuh terhadap regulasi yang relevan dan tidak berisiko\n"
+        "   - BERESIKO: klausul perlu perbaikan atau klarifikasi terhadap regulasi\n"
+        "   - FATAL: klausul melanggar ketentuan wajib regulasi\n"
+        "   - TIDAK DIATUR: TIDAK ADA regulasi pada item tersebut yang benar-benar mengatur topik klausul ini\n\n"
 
         + favorability.position_prompt_block(pihak_kita_nama or pihak_1, peran_kita) +
 
@@ -1118,8 +1286,8 @@ def verify_clauses_batch(
         '  "results": [\n'
         '    {\n'
         '      "id": 0,\n'
-        '      "status": "SESUAI" | "BERESIKO" | "FATAL",\n'
-        '      "violation_sources": ["external_regulation" dan/atau "internal_policy" — kosongkan [] jika SESUAI],\n'
+        '      "status": "SESUAI" | "BERESIKO" | "FATAL" | "TIDAK DIATUR",\n'
+        '      "violation_sources": ["external_regulation" dan/atau "internal_policy" â€” kosongkan [] jika SESUAI],\n'
         '      "violated_rules": ["judul aturan internal/playbook yang dilanggar, kosongkan [] jika tidak ada"],\n'
         '      "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
         '      "penjelasan": "penjelasan spesifik 1-2 kalimat merujuk regulasi",\n'
@@ -1143,8 +1311,9 @@ def verify_clauses_batch(
         raw_v = call_llm(
             [{"role": "user", "content": prompt_batch}],
             temperature=0.1,
-            timeout=120,
+            timeout=60,
             max_attempts=2,
+            thinking=False,
         )
         parsed = extract_json(raw_v)
         items = parsed.get("results") if isinstance(parsed, dict) else parsed
@@ -1298,7 +1467,7 @@ def extract_docx_content(file_path: str, filename: str, use_ocr: bool = False) -
     extracted_text = "\n".join(full_text).strip()
     print(f"  [DOCX] Native XML text extracted: {len(extracted_text)} chars")
 
-    # Native digital DOCX with substantial XML text is already lossless — return directly
+    # Native digital DOCX with substantial XML text is already lossless â€” return directly
     if len(extracted_text) >= 100:
         return extracted_text
 
@@ -1742,7 +1911,7 @@ def _run_analyze_pass(
     f3b = gap_pool.submit(_run_pass3b)
 
     try:
-        COSINE_THRESHOLD = 0.35  # 65% cosine similarity; <0.20 auto-keep, 0.20..0.35 CrossEncoder reranked (min_score=0.0)
+        COSINE_THRESHOLD = float(os.environ.get("COMPLIANCE_COSINE_THRESHOLD", "0.50"))
         uid = str(current_user["id"])
         excluded = get_user_exclusions(current_user["id"])
         rid = report_id if report_id else None
@@ -1825,11 +1994,12 @@ def _run_analyze_pass(
             except Exception as e:
                 print(f"[Compliance] Position sweep skipped: {e}")
 
-        sweep_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        sweep_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
         f_sweep = sweep_pool.submit(_run_pass3_sweep)
+        f_playbook = sweep_pool.submit(_run_playbook_pass) if _eff_rules else None
 
-        batch_size = max(1, int(os.environ.get("COMPLIANCE_CLAUSE_BATCH_SIZE", "4")))
-        verify_workers = max(1, int(os.environ.get("COMPLIANCE_VERIFY_WORKERS", "2")))
+        batch_size = max(1, int(os.environ.get("COMPLIANCE_CLAUSE_BATCH_SIZE", "8")))
+        verify_workers = max(1, int(os.environ.get("COMPLIANCE_VERIFY_WORKERS", "6")))
         batches = [
             regulated_items[i:i + batch_size]
             for i in range(0, len(regulated_items), batch_size)
@@ -1860,11 +2030,10 @@ def _run_analyze_pass(
                         for idx, res in batch_out:
                             ordered_results[idx] = res
 
+            _emit("analyze", 85, "Menyelesaikan Playbook & analisis tambahan...")
             f_sweep.result()
-            if _eff_rules:
-                _check_cancel()
-                _emit("analyze", 85, "Memeriksa aturan Legal Playbook...")
-                _run_playbook_pass()
+            if f_playbook is not None:
+                f_playbook.result()
         finally:
             sweep_pool.shutdown(wait=True)
 
@@ -1894,7 +2063,8 @@ def _run_analyze_pass(
     playbook_compliant_count = sum(1 for pr in playbook_results if pr.get("status") != "FATAL")
     total_scored_checks = regulated_count + len(playbook_results)
     total_passed_checks = sesuai_count + playbook_compliant_count
-    skor = round((total_passed_checks / max(total_scored_checks, 1)) * 100) if total_scored_checks > 0 else 100
+    is_unverified = total_scored_checks == 0
+    skor = round((total_passed_checks / max(total_scored_checks, 1)) * 100) if total_scored_checks > 0 else None
 
     menguntungkan_count = sum(1 for r in results if r.get("posisi_perusahaan") == "MENGUNTUNGKAN")
     merugikan_count     = sum(1 for r in results if r.get("posisi_perusahaan") == "MERUGIKAN")
@@ -1914,6 +2084,7 @@ def _run_analyze_pass(
         "fatal": fatal_count,
         "tidak_diatur": tidak_diatur_count,
         "skor_kepatuhan": skor,
+        "unverified": is_unverified,
         "pihak_kita": pihak_kita_nama,
         "peran_kita": peran_kita_clean,
         "klausul_menguntungkan": menguntungkan_count,
@@ -1926,8 +2097,9 @@ def _run_analyze_pass(
         "playbook_compliant": playbook_compliant_count,
     }
 
-    print(f"[Compliance] Done. Score: {summary['skor_kepatuhan']}% | "
-          f"SESUAI={sesuai_count} BERESIKO={beresiko_count} FATAL={fatal_count} | "
+    score_label = f"{summary['skor_kepatuhan']}%" if summary["skor_kepatuhan"] is not None else "N/A (unverified)"
+    print(f"[Compliance] Done. Score: {score_label} | "
+          f"SESUAI={sesuai_count} BERESIKO={beresiko_count} FATAL={fatal_count} TIDAK_DIATUR={tidak_diatur_count} | "
           f"playbook: violated={playbook_violated_count} compliant={playbook_compliant_count} | "
           f"posisi: +{menguntungkan_count} / -{merugikan_count} / ={netral_count}")
 
@@ -1950,6 +2122,33 @@ def _run_analyze_pass(
         out_payload["bilingual_glossary"] = glossary
         out_payload["terminology_mismatches"] = bilingual_glossary.check_terminology_consistency(segs, glossary)
     _emit("analyze", 100, "Analisis selesai", "done")
+    try:
+        from services.qa_audit_service import record_qa_audit
+        from services.llm_client import LLM_MODEL
+        audit_id = record_qa_audit(
+            user=current_user,
+            flow_type="check_compliance",
+            workspace_id=workspace_id,
+            report_id=report_id,
+            doc_id=summary.get("history_id") or summary.get("filename"),
+            question_text=(
+                f"Compliance check: {summary.get('filename', 'document')} "
+                f"(type={detected_contract_type}, pihak_kita={summary.get('pihak_kita', '')})"
+            ),
+            answer_text=json.dumps(
+                {
+                    "summary": summary,
+                    "detected_contract_type": detected_contract_type,
+                    "missing_clauses_count": len(missing_clauses or []),
+                    "clauses_count": len(results or []),
+                },
+                ensure_ascii=False,
+            ),
+            model_name=LLM_MODEL,
+        )
+        out_payload["audit_id"] = audit_id
+    except Exception as e:
+        print(f"[Compliance] QA audit record skipped: {e}")
     return out_payload
 
 
@@ -2257,7 +2456,7 @@ async def check_compliance(
     file: UploadFile = File(...),
     use_ocr: str = Form("false"),
     report_id: str | None = Form(None),   # B3: current workspace; None => no narrowing
-    pihak_kita: str = Form("pertama"),    # "pertama" | "kedua" — whose side we score
+    pihak_kita: str = Form("pertama"),    # "pertama" | "kedua" â€” whose side we score
     peran_kita: str | None = Form(None),  # Penyedia | Pelanggan | Pemberi Kerja | Penerima Kerja
     current_user: dict = Depends(auth.require_role("pengguna")),
     _rl: dict = Depends(rate_limit.llm_rate_limit("check_compliance")),

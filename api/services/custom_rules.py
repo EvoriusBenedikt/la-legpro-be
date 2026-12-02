@@ -272,34 +272,35 @@ def recommend_categories_for_document(
     rec_map: Dict[str, Dict[str, Any]] = {}
     if non_general and (doc_excerpt or "").strip():
         try:
-            from services.llm_client import call_llm, extract_json
+            import math
+            from services.embed_service import embed_documents
 
-            cat_desc = "\n".join(
-                f"- {c} ({len(by_cat[c])} rules; e.g. {', '.join((r.get('title') or '')[:50] for r in by_cat[c][:3])})"
+            cat_texts = [
+                f"{c}: " + "; ".join((r.get("title") or "")[:80] for r in by_cat[c][:6])
                 for c in non_general
-            )
-            prompt = (
-                "You are a senior corporate legal counsel reviewing a newly uploaded contract.\n"
-                "Given the contract excerpt and the organization's active Legal Playbook categories below, "
-                "recommend which categories are RELEVANT to check against this contract.\n"
-                "Be accurate: select a category if the contract likely contains clauses or risks related to it, "
-                "and skip categories clearly unrelated to this contract type.\n\n"
-                f"ACTIVE PLAYBOOK CATEGORIES:\n{cat_desc}\n\n"
-                f"CONTRACT EXCERPT:\n{doc_excerpt[:4200]}\n\n"
-                "Return ONLY a valid JSON array with no markdown, one object per category listed above:\n"
-                '[{"category": "<exact category name>", "recommended": true, "reason": "<short 6-12 word reason>"}]'
-            )
-            raw = call_llm([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=700)
-            parsed = extract_json(raw)
-            if isinstance(parsed, list):
-                for item in parsed:
-                    if isinstance(item, dict) and item.get("category"):
-                        rec_map[str(item["category"]).strip().lower()] = {
-                            "recommended": bool(item.get("recommended", True)),
-                            "reason": str(item.get("reason") or "").strip(),
-                        }
+            ]
+            vecs = embed_documents([doc_excerpt[:2500]] + cat_texts)
+            doc_vec = vecs[0]
+            doc_norm = math.sqrt(sum(x * x for x in doc_vec)) or 1.0
+            scored: List[tuple[str, float]] = []
+            for cat, cvec in zip(non_general, vecs[1:]):
+                cnorm = math.sqrt(sum(x * x for x in cvec)) or 1.0
+                sim = sum(a * b for a, b in zip(doc_vec, cvec)) / (doc_norm * cnorm)
+                scored.append((cat, sim))
+            scored.sort(key=lambda x: x[1], reverse=True)
+            top_fallback = {c for c, _ in scored[:3]}
+            for cat, sim in scored:
+                is_rec = sim >= 0.30 or (not any(s >= 0.30 for _, s in scored) and cat in top_fallback)
+                rec_map[cat.lower()] = {
+                    "recommended": is_rec,
+                    "reason": (
+                        f"Semantic match ({int(round(max(0.0, sim) * 100))}%) with contract content."
+                        if is_rec
+                        else "Low semantic overlap with contract content."
+                    ),
+                }
         except Exception as e:
-            print(f"[CustomRules] Category recommendation LLM fallback: {e}")
+            print(f"[CustomRules] Category recommendation embedding fallback: {e}")
 
     out: List[Dict[str, Any]] = []
     for cat in ordered_cats:
@@ -352,37 +353,36 @@ def route_clauses_to_categories(
         clause_lines.append(f"[{idx}] {label}: {desc}")
 
     try:
-        from services.llm_client import call_llm, extract_json
+        import math
+        from services.embed_service import embed_documents
 
-        prompt = (
-            "You are a legal compliance router. Assign each contract clause below to the 0, 1, or 2 MOST RELEVANT "
-            "Playbook categories from the allowed list.\n"
-            "Only assign a category if the clause genuinely deals with that topic. Return [] if none apply.\n\n"
-            f"ALLOWED CATEGORIES: {json.dumps(non_general_cats)}\n\n"
-            "CLAUSES:\n" + "\n".join(clause_lines) + "\n\n"
-            "Return ONLY a valid JSON object mapping clause index (string) to array of exact category names:\n"
-            '{"0": ["Payment & Fees"], "1": []}'
-        )
-        raw = call_llm([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=1600)
-        parsed = extract_json(raw)
-        if isinstance(parsed, dict):
-            valid_lookup = {c.lower(): c for c in non_general_cats}
-            routed: Dict[int, List[str]] = {}
-            for k, v in parsed.items():
-                try:
-                    ci = int(k)
-                except Exception:
-                    continue
-                if isinstance(v, list):
-                    matched = [
-                        valid_lookup[str(x).strip().lower()]
-                        for x in v
-                        if str(x).strip().lower() in valid_lookup
-                    ]
-                    routed[ci] = matched[:2]
-            return routed
+        by_cat: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rules:
+            cat = (r.get("category") or "General").strip()
+            if cat.lower() != "general":
+                by_cat.setdefault(cat, []).append(r)
+
+        cat_texts = [
+            f"{c}: " + "; ".join((r.get("title") or "")[:80] for r in by_cat.get(c, [])[:6])
+            for c in non_general_cats
+        ]
+        vecs = embed_documents(clause_lines + cat_texts)
+        clause_vecs = vecs[:len(clause_lines)]
+        cat_vecs = vecs[len(clause_lines):]
+        cat_norms = [math.sqrt(sum(x * x for x in v)) or 1.0 for v in cat_vecs]
+
+        routed: Dict[int, List[str]] = {}
+        for ci, cvec in enumerate(clause_vecs):
+            cnorm = math.sqrt(sum(x * x for x in cvec)) or 1.0
+            sims = [
+                (cat, sum(a * b for a, b in zip(cvec, kvec)) / (cnorm * knorm))
+                for cat, kvec, knorm in zip(non_general_cats, cat_vecs, cat_norms)
+            ]
+            sims.sort(key=lambda x: x[1], reverse=True)
+            routed[ci] = [cat for cat, s in sims[:2] if s >= 0.32]
+        return routed
     except Exception as e:
-        print(f"[CustomRules] Batched clause category router fallback: {e}")
+        print(f"[CustomRules] Embedding clause category router fallback: {e}")
 
     return {}
 
@@ -439,11 +439,16 @@ def evaluate_clauses_against_playbook(
     except Exception:
         return []
 
+    import concurrent.futures
+
     results_out: List[Dict[str, Any]] = []
     batch_size = 3
+    batches = [
+        items_to_eval[b_start : b_start + batch_size]
+        for b_start in range(0, len(items_to_eval), batch_size)
+    ]
 
-    for b_start in range(0, len(items_to_eval), batch_size):
-        batch = items_to_eval[b_start : b_start + batch_size]
+    def _eval_batch(batch: list) -> List[Dict[str, Any]]:
         blocks = []
         for local_i, (_orig_idx, c, clause_rules, _cats) in enumerate(batch):
             pasal = (c.get("pasal") or f"Pasal {local_i + 1}").strip()
@@ -485,7 +490,14 @@ def evaluate_clauses_against_playbook(
 
         parsed_by_id: Dict[int, Dict[str, Any]] = {}
         try:
-            raw = call_llm([{"role": "user", "content": prompt}], temperature=0.0, max_tokens=2000)
+            raw = call_llm(
+                [{"role": "user", "content": prompt}],
+                temperature=0.0,
+                max_tokens=2000,
+                timeout=20,
+                max_attempts=2,
+                thinking=False,
+            )
             parsed = extract_json(raw)
             res_list = parsed.get("results") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
             if isinstance(res_list, list):
@@ -498,6 +510,7 @@ def evaluate_clauses_against_playbook(
         except Exception as e:
             print(f"[CustomRules] Playbook batch evaluation error: {e}")
 
+        batch_out: List[Dict[str, Any]] = []
         for local_i, (_orig_idx, c, clause_rules, cats) in enumerate(batch):
             pasal = (c.get("pasal") or f"Pasal {local_i + 1}").strip()
             desc = (c.get("deskripsi") or "").strip()
@@ -513,7 +526,6 @@ def evaluate_clauses_against_playbook(
                     continue
                 matched_r = rule_lookup.get(r_title.lower())
                 if not matched_r:
-                    # Fuzzy substring fallback to map back to the rule metadata
                     for k, v in rule_lookup.items():
                         if k and (k in r_title.lower() or r_title.lower() in k):
                             matched_r = v
@@ -535,7 +547,7 @@ def evaluate_clauses_against_playbook(
                 continue
 
             violated_count = sum(1 for f in normalized_findings if f["status"] == "VIOLATED")
-            results_out.append({
+            batch_out.append({
                 "pasal": pasal,
                 "isi_pasal": desc,
                 "status": "FATAL" if violated_count > 0 else "SESUAI",
@@ -544,6 +556,15 @@ def evaluate_clauses_against_playbook(
                 "compliant_count": len(normalized_findings) - violated_count,
                 "rule_findings": normalized_findings,
             })
+        return batch_out
+
+    if len(batches) <= 1:
+        for b in batches:
+            results_out.extend(_eval_batch(b))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(batches))) as pool:
+            for b_res in pool.map(_eval_batch, batches):
+                results_out.extend(b_res)
 
     return results_out
 

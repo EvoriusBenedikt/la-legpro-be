@@ -1548,6 +1548,16 @@ def create_editor_comment(
         event_type="comment_added",
         reference_id=comment_id,
     )
+    try:
+        from services.db_service import log_audit
+        log_audit(
+            user_id=current_user["id"],
+            action_type="REVIEW_COMMENT_ADDED",
+            resource_id=report_id,
+            details=f"comment_id={comment_id}",
+        )
+    except Exception:
+        pass
     return {"comment": _serialize_comment(rows[0])}
 
 
@@ -1641,6 +1651,16 @@ def resolve_editor_comment(
             target_user_ids=[rows[0]["user_id"]],
             reference_id=comment_id,
         )
+    try:
+        from services.db_service import log_audit
+        log_audit(
+            user_id=current_user["id"],
+            action_type="REVIEW_COMMENT_RESOLVED",
+            resource_id=report_id,
+            details=f"comment_id={comment_id}, resolved={req.resolved}",
+        )
+    except Exception:
+        pass
     return {"comment": _serialize_comment(rows[0])}
 
 
@@ -1729,7 +1749,8 @@ def ai_assist_clause(
         elems_block = "\n".join(f"- {e}" for e in elems) if elems else "- Ketentuan hukum dan komersial standar yang melindungi Para Pihak."
 
         try:
-            from services.llm_client import call_llm, extract_json
+            from services.llm_client import call_llm, extract_json, track_llm_usage
+            from services.qa_audit_service import record_qa_audit
             if req.is_bilingual:
                 prompt = (
                     "Anda adalah Konsultan Hukum Korporasi Indonesia senior.\n"
@@ -1743,15 +1764,28 @@ def ai_assist_clause(
                     '{"draft_id": "<teks klausul lengkap Bahasa Indonesia dengan ayat (1), (2), ...>", '
                     '"draft_en": "<matching English legal translation with (1), (2), ...>"}'
                 )
-                raw = call_llm([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=1100)
+                with track_llm_usage() as llm_usage:
+                    raw = call_llm([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=1100)
                 parsed = extract_json(raw)
                 d_id = str((parsed or {}).get("draft_id") or "").strip()
                 d_en = str((parsed or {}).get("draft_en") or "").strip()
                 if d_id:
+                    combined = f"{d_id}\n\n{d_en}".strip() if d_en else d_id
+                    audit_id = record_qa_audit(
+                        user=current_user,
+                        flow_type="editor_ai_assist",
+                        report_id=report_id,
+                        question_text=f"[draft_missing_clause: {title}] {deal_terms or guidance}".strip(),
+                        answer_text=combined,
+                        model_name=llm_usage.get("model_name"),
+                        tokens_used=llm_usage.get("tokens_used") or None,
+                        latency_ms=llm_usage.get("latency_ms") or None,
+                    )
                     return {
-                        "rewritten": f"{d_id}\n\n{d_en}".strip() if d_en else d_id,
+                        "rewritten": combined,
                         "draft_id": d_id,
                         "draft_en": d_en or None,
+                        "audit_id": audit_id,
                     }
             else:
                 prompt = (
@@ -1764,9 +1798,21 @@ def ai_assist_clause(
                     "Tulis dalam Bahasa Indonesia hukum yang tegas dengan penomoran ayat (1), (2), dst. "
                     "Berikan HANYA teks klausul tanpa pembuka atau penutup."
                 )
-                draft = call_llm([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=800)
+                with track_llm_usage() as llm_usage:
+                    draft = call_llm([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=800)
                 if draft and draft.strip():
-                    return {"rewritten": draft.strip(), "draft_id": draft.strip(), "draft_en": None}
+                    clean_draft = draft.strip()
+                    audit_id = record_qa_audit(
+                        user=current_user,
+                        flow_type="editor_ai_assist",
+                        report_id=report_id,
+                        question_text=f"[draft_missing_clause: {title}] {deal_terms or guidance}".strip(),
+                        answer_text=clean_draft,
+                        model_name=llm_usage.get("model_name"),
+                        tokens_used=llm_usage.get("tokens_used") or None,
+                        latency_ms=llm_usage.get("latency_ms") or None,
+                    )
+                    return {"rewritten": clean_draft, "draft_id": clean_draft, "draft_en": None, "audit_id": audit_id}
         except Exception:
             pass
 
@@ -1790,19 +1836,44 @@ def ai_assist_clause(
     rec = (req.recommendation or "").strip()
 
     try:
-        from services.llm_client import call_llm
+        from services.llm_client import call_llm, track_llm_usage
+        from services.qa_audit_service import record_qa_audit
+        from services import prompt_guard
+        inj_hits = prompt_guard.detect_injection(clause)
+        if inj_hits:
+            prompt_guard.audit_injection_attempt(current_user.get("id"), inj_hits, f"editor_ai_assist:{report_id}")
+        wrapped_clause = prompt_guard.wrap_untrusted_data(clause, f"contract_clause:{report_id}")
         prompt = (
             "Anda adalah Konsultan Hukum Korporasi & Kepatuhan OJK. "
             "Tulis ulang klausul kontrak berikut dalam Bahasa Indonesia hukum yang tegas, jelas, dan patuh regulasi.\n\n"
             f"Fokus Perbaikan: {req.preset}\n"
             f"Rekomendasi Kepatuhan: {rec or 'Pastikan keseimbangan hak dan kewajiban serta kepatuhan OJK.'}\n"
-            f"Klausul Asli:\n{clause}"
+            f"Klausul Asli:\n{wrapped_clause}"
             f"{_glossary_block}\n\n"
             "Berikan HANYA teks klausul hasil perbaikan tanpa pembuka atau penutup."
         )
-        rewritten = call_llm([{"role": "user", "content": prompt}], temperature=0.2, max_tokens=600)
+        with track_llm_usage() as llm_usage:
+            rewritten = call_llm(
+                [
+                    {"role": "system", "content": prompt_guard.ANTI_INJECTION_DIRECTIVE},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.2,
+                max_tokens=600,
+            )
         if rewritten and rewritten.strip():
-            return {"rewritten": rewritten.strip()}
+            clean_rewritten = rewritten.strip()
+            audit_id = record_qa_audit(
+                user=current_user,
+                flow_type="editor_ai_assist",
+                report_id=report_id,
+                question_text=f"[rewrite:{req.preset}] {clause}".strip(),
+                answer_text=clean_rewritten,
+                model_name=llm_usage.get("model_name"),
+                tokens_used=llm_usage.get("tokens_used") or None,
+                latency_ms=llm_usage.get("latency_ms") or None,
+            )
+            return {"rewritten": clean_rewritten, "audit_id": audit_id}
     except Exception:
         pass
 
@@ -2206,6 +2277,16 @@ def create_editor_version(
     )
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        from services.db_service import log_audit
+        log_audit(
+            user_id=current_user["id"],
+            action_type="DRAFT_VERSION_CREATED",
+            resource_id=report_id,
+            details=f"version_id={ver_id}, version_number={next_ver}, title={title}",
+        )
+    except Exception:
+        pass
     return {
         "id": ver_id,
         "version_number": next_ver,
@@ -2254,6 +2335,16 @@ def restore_editor_version(
         "SELECT version, to_char(updated_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS updated_at FROM document_editor_drafts WHERE report_id = %s",
         (report_id,),
     )
+    try:
+        from services.db_service import log_audit
+        log_audit(
+            user_id=current_user["id"],
+            action_type="DRAFT_VERSION_RESTORED",
+            resource_id=report_id,
+            details=f"version_id={version_id}, restored_version_number={ver['version_number']}",
+        )
+    except Exception:
+        pass
 
     return {
         "status": "restored",
@@ -2356,16 +2447,20 @@ def recheck_missing_clauses(
     is_bilingual = bool(data.get("layout_mode") == "bilingual_parallel" or data.get("segments"))
     full_text = "\n\n".join(f"{p.get('pasal', '')}\n{p.get('deskripsi', '')}" for p in pasal_items)
 
-    archetype, missing_clauses = gap_detector.detect_missing_clauses(
-        pasal_items=pasal_items,
-        contract_type=req.contract_type,
-        doc_type=str(summary.get("jenis_dokumen") or ""),
-        pihak_kita=str(summary.get("pihak_kita") or summary.get("pihak_pertama") or ""),
-        peran_kita=summary.get("peran_kita"),
-        is_bilingual=is_bilingual,
-        full_text=full_text,
-        existing_gaps=data.get("missing_clauses") or [],
-    )
+    from services.llm_client import track_llm_usage
+    from services.qa_audit_service import record_qa_audit
+
+    with track_llm_usage() as llm_usage:
+        archetype, missing_clauses = gap_detector.detect_missing_clauses(
+            pasal_items=pasal_items,
+            contract_type=req.contract_type,
+            doc_type=str(summary.get("jenis_dokumen") or ""),
+            pihak_kita=str(summary.get("pihak_kita") or summary.get("pihak_pertama") or ""),
+            peran_kita=summary.get("peran_kita"),
+            is_bilingual=is_bilingual,
+            full_text=full_text,
+            existing_gaps=data.get("missing_clauses") or [],
+        )
 
     data["detected_contract_type"] = archetype
     data["missing_clauses"] = missing_clauses
@@ -2378,9 +2473,23 @@ def recheck_missing_clauses(
         "UPDATE compliance_history SET results_json = %s WHERE id = %s",
         (json.dumps(data), report_id),
     )
+    audit_id = record_qa_audit(
+        user=current_user,
+        flow_type="recheck_gaps",
+        report_id=report_id,
+        question_text=f"Recheck missing clauses (contract_type={req.contract_type or archetype})",
+        answer_text=json.dumps(
+            {"detected_contract_type": archetype, "missing_clauses_count": len(missing_clauses), "missing_clauses": missing_clauses},
+            ensure_ascii=False,
+        ),
+        model_name=llm_usage.get("model_name"),
+        tokens_used=llm_usage.get("tokens_used") or None,
+        latency_ms=llm_usage.get("latency_ms") or None,
+    )
     return {
         "detected_contract_type": archetype,
         "missing_clauses": missing_clauses,
+        "audit_id": audit_id,
     }
 
 

@@ -1,12 +1,14 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, UploadFile, File, Form
 import asyncio
 import os
+import re
 from datetime import timezone
 from pydantic import BaseModel
 from typing import Optional
 import auth
 from services import pg_service
 from services import grant_policy
+from services import rbac_policy
 from services.grant_policy import active_grant_sql, touch_grants
 
 router = APIRouter(prefix="/api", tags=["repository"])
@@ -33,7 +35,7 @@ def _find_pdf_file(safe_filename: str) -> str | None:
     The corpus keeps agency PDFs in subfolders (kemenkeu/, kemnaker/) while
     the API contract only carries the bare filename, so a top-level miss
     falls back to a deterministic walk (sorted) of PDFS_DIR. safe_filename
-    must already be a basename (no separators) — guaranteed by callers.
+    must already be a basename (no separators) â€” guaranteed by callers.
     """
     top = os.path.join(PDFS_DIR, safe_filename)
     if os.path.isfile(top):
@@ -55,37 +57,8 @@ _PENDING_STATUSES = ("Menunggu Konfirmasi", "Memproses")
 
 
 def user_can_view_regulation(current_user: dict, reg_row: dict) -> bool:
-    """Same visibility rules as GET /api/repository, for ONE regulation row.
-
-    reg_row needs ``id``, ``klasifikasi`` and ``status``. Rules (plan D6):
-    admin never (FR-24); queue rows (Menunggu Konfirmasi / Memproses) only at
-    role level >= 5; otherwise klasifikasi Umum, plus Rahasia at level >= 2 and
-    Terbatas at level >= 3, or an unexpired access_grants row for this user.
-    """
-    role = (current_user.get("role") or "pengguna").lower()
-    if role == "admin":
-        return False
-    level = auth.get_role_level(role)
-    if (reg_row.get("status") or "") in _PENDING_STATUSES:
-        return level >= 5
-    allowed = ["Umum"]
-    if level >= 2:
-        allowed.append("Rahasia")
-    if level >= 3:
-        allowed.append("Terbatas")
-    # NULL klasifikasi matches nothing, exactly like the ANY(%s) filter in GET /api/repository.
-    if reg_row.get("klasifikasi") in allowed:
-        return True
-    grant = pg_service.query_one(
-        "SELECT 1 AS ok FROM access_grants "
-        "WHERE doc_id = %s AND granted_to = %s "
-        "AND " + active_grant_sql() + " LIMIT 1",
-        (str(reg_row["id"]), current_user.get("id")))
-    if grant is not None:
-        # Grant was the deciding factor: record (throttled) last access.
-        touch_grants(current_user.get("id"), [str(reg_row["id"])])
-        return True
-    return False
+    """Delegate visibility rules to centralized fail-closed rbac_policy."""
+    return rbac_policy.can_access_regulation(current_user, reg_row)
 
 
 @router.get("/pdf/{filename}")
@@ -146,13 +119,7 @@ async def get_repository(current_user: dict = Depends(auth.get_current_user)):
     # the only store now, and connectivity failures raise loudly.)
         
     user_id = current_user.get("id")
-    role_level = auth.get_role_level(current_user.get("role", "pengguna"))
-    
-    allowed_klasifikasi = ["Umum"]
-    if role_level >= 2:
-        allowed_klasifikasi.append("Rahasia")
-    if role_level >= 3:
-        allowed_klasifikasi.append("Terbatas")
+    allowed_klasifikasi = rbac_policy.allowed_db_classifications(current_user.get("role", "pengguna"))
         
     # (Migration M3: the klasifikasi filter now uses ANY(%s) -- no inline
     # string building)
@@ -167,7 +134,7 @@ async def get_repository(current_user: dict = Depends(auth.get_current_user)):
         "WHERE local_path IS NOT NULL AND local_path != '' "
         "AND status != 'Menunggu Konfirmasi' "
         # Pending-first flow (2026-09-30): in-flight docs (scan/classify/ingest)
-        # stay out of the designated tabs until resolved — uploads are tracked
+        # stay out of the designated tabs until resolved â€” uploads are tracked
         # in the pending queue + Riwayat Unggahan instead. Transient scraper
         # 'Memproses' rows are hidden too (decision A); System Monitoring still
         # shows their ACTIVE_TASKS progress.
@@ -216,7 +183,7 @@ async def get_repository(current_user: dict = Depends(auth.get_current_user)):
 @router.get("/repository/pending")
 async def get_pending_repository(current_user: dict = Depends(auth.require_role("sekretaris perusahaan"))):
     # Pending-first flow (2026-09-30): the queue now covers the whole upload
-    # lifecycle — 'Memproses' (scanning/classifying, read-only cards) plus
+    # lifecycle â€” 'Memproses' (scanning/classifying, read-only cards) plus
     # 'Menunggu Konfirmasi' (approval cards). Restricted to upload-originated
     # rows (nomor LIKE 'CUSTOM-%'); scraper transients are not queue items.
     records = pg_service.query(
@@ -243,7 +210,7 @@ async def get_pending_repository(current_user: dict = Depends(auth.require_role(
         doc_id_str = str(reg_id) if reg_id is not None else None
         scanning = status == "Memproses"
         # Decision D: a 'Memproses' row with no RUNNING task is stale (backend
-        # restarted mid-scan) — flag it so the FE can offer a hint + reject.
+        # restarted mid-scan) â€” flag it so the FE can offer a hint + reject.
         task = ACTIVE_TASKS.get(f"task_{doc_id_str}") if doc_id_str else None
         stale = scanning and not (task and task.get("status") in ("QUEUED", "RUNNING"))
         uploaded_at = row["uploaded_at"]
@@ -256,7 +223,7 @@ async def get_pending_repository(current_user: dict = Depends(auth.require_role(
             "status": str(status) if status else "",
             "klasifikasi": str(klasifikasi) if klasifikasi else "Umum",
             "filename": filename,
-            # VLM classification verdict (migration 005) — null on rows that
+            # VLM classification verdict (migration 005) â€” null on rows that
             # predate the confidence-gated classifier.
             "ai_confidence": row["ai_confidence"],
             "ai_jenis": row["ai_jenis"] or "",
@@ -359,7 +326,7 @@ async def grant_document_access(
         
     # Defense-in-depth: every visibility check joins access_grants.granted_to
     # against users.id (TEXT UUID), so a grant to a non-existent user is a
-    # silent dead grant — reject it at the source instead of storing it.
+    # silent dead grant â€” reject it at the source instead of storing it.
     grantee = pg_service.query_one("SELECT id FROM users WHERE id = %s", (req.granted_to,))
     if not grantee:
         raise HTTPException(status_code=400, detail="Pengguna penerima akses tidak ditemukan.")
@@ -510,9 +477,13 @@ def process_document_background(file_path: str, doc_id: str, filename: str, nomo
         # PaddleOCR chain; see la-legpro-doc/bug_reports.md.)
         from services.rag_service import extract_text_hybrid, classify_document_vlm
         task_queue.begin_stage(task_id, 0)
-        full_text = extract_text_hybrid(file_path)
+        if file_path.lower().endswith(".docx"):
+            from internal_docs import _extract_docx_text
+            full_text = _extract_docx_text(file_path)
+        else:
+            full_text = extract_text_hybrid(file_path)
 
-        # ── AI scan + classification (FR-4; confidence-gated 2026-09-30) ────
+        # â”€â”€ AI scan + classification (FR-4; confidence-gated 2026-09-30) â”€â”€â”€â”€
         # Replaces the old one-word secrecy recommendation: one VLM pass over
         # page 1 + extracted text returns {klasifikasi, jenis, confidence,
         # reasoning}; classifier failures come back with confidence 0.
@@ -526,7 +497,7 @@ def process_document_background(file_path: str, doc_id: str, filename: str, nomo
 
         from services.db_service import record_upload_event
         if ai["jenis"] and ai["confidence"] >= threshold:
-            # High-confidence path: fully automatic — adopt both AI labels,
+            # High-confidence path: fully automatic â€” adopt both AI labels,
             # mark the row auditable as auto-approved, and ingest right away.
             pg_service.execute(
                 "UPDATE regulations SET jenis = %s, approval_mode = 'auto' WHERE id::text = %s",
@@ -537,11 +508,11 @@ def process_document_background(file_path: str, doc_id: str, filename: str, nomo
                   f"{ai['klasifikasi']}/{ai['jenis']}")
             task_queue.complete(task_id)
             # Same worker thread: ingest re-registers task_id with its own
-            # RUNNING→COMPLETED lifecycle (chained: attempts/uploader carry
+            # RUNNINGâ†’COMPLETED lifecycle (chained: attempts/uploader carry
             # over), so the progress UI stays truthful.
             ingest_document_background(file_path, doc_id, filename, nomor,
                                        ai["jenis"], sektor, "Berlaku", ai["klasifikasi"],
-                                       _chained=True)
+                                       _chained=True, prefetched_text=full_text)
             return
 
         # Low confidence (or classifier error): human approval required.
@@ -586,7 +557,7 @@ def _mark_cancelled(task_id: str, doc_id: str, phase: str):
     except Exception:
         pass
 
-def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor: str, jenis: str, sektor: str, status: str, klasifikasi: str, _chained: bool = False):
+def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor: str, jenis: str, sektor: str, status: str, klasifikasi: str, _chained: bool = False, prefetched_text: str | None = None):
     from services import task_queue
     retry_args = (file_path, doc_id, filename, nomor, jenis, sektor, status, klasifikasi)
     task_id = task_queue.start(doc_id, "ingest", f"Ingesting (Vector+KG): {filename}", filename,
@@ -604,7 +575,13 @@ def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor
         # (R1 bugfix: hybrid PyMuPDF+VLM extraction replaces the dead
         # PaddleOCR chain; see la-legpro-doc/bug_reports.md.)
         task_queue.begin_stage(task_id, 0)
-        full_text = extract_text_hybrid(file_path)
+        if prefetched_text:
+            full_text = prefetched_text
+        elif file_path.lower().endswith(".docx"):
+            from internal_docs import _extract_docx_text
+            full_text = _extract_docx_text(file_path)
+        else:
+            full_text = extract_text_hybrid(file_path)
         
         # Duplicate Detection (FR-5)
         task_queue.begin_stage(task_id, 1)
@@ -616,9 +593,9 @@ def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor
         with pg_service.get_conn() as conn_dup:
             conn_dup.execute("SET LOCAL hnsw.ef_search = 100")
             cur_dup = conn_dup.execute(
-                "SELECT embedding <=> %s::vector AS dist FROM chunks "
+                "SELECT embedding <=> %s::halfvec AS dist FROM chunks "
                 "WHERE embedding IS NOT NULL "
-                "ORDER BY embedding <=> %s::vector LIMIT 1",
+                "ORDER BY embedding <=> %s::halfvec LIMIT 1",
                 (fp_vec, fp_vec))
             dup_row = cur_dup.fetchone()
         
@@ -635,7 +612,7 @@ def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor
                     "UPDATE regulations SET status = 'Gagal - Duplikat' WHERE id::text = %s",
                     (doc_id,))
                 # History (2026-09-30): overwrites auto_approved/confirmed when
-                # the ingest itself fails on a near-duplicate — truthful outcome.
+                # the ingest itself fails on a near-duplicate â€” truthful outcome.
                 from services.db_service import record_upload_event
                 record_upload_event(doc_id, "failed_duplicate",
                                     detail=f"Jarak kemiripan {dist:.3f} < 0.15 terhadap korpus yang ada.")
@@ -663,13 +640,24 @@ def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor
             print(f"Warning: Failed to generate document summary: {e}")
 
         # Vector DB Injection
+        reg_ver_row = pg_service.query_one(
+            "SELECT version_label, approval_status FROM regulations WHERE id::text = %s",
+            (doc_id,),
+        ) or {}
+        version_label = reg_ver_row.get("version_label") or "v1.0"
+        approval_status = reg_ver_row.get("approval_status") or "disahkan"
+        is_active_law = approval_status == "disahkan"
+
+        clean_title = re.sub(r"\.(pdf|docx)$", "", filename, flags=re.IGNORECASE)
         base_metadata = {
             "reg_id": doc_id,
-            "judul": filename.replace('.pdf', ''),
+            "judul": clean_title,
             "nomor": nomor,
             "jenis": jenis,
             "sektor": sektor,
-            "status": status
+            "status": status,
+            "version_label": version_label,
+            "approval_status": approval_status,
         }
         
         task_queue.begin_stage(task_id, 3)
@@ -697,22 +685,39 @@ def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor
             # the legacy dual write.)
             from services.embed_service import embed_documents
             embeddings = embed_documents(documents)
-            with pg_service.get_conn() as conn_ins:
-                for chunk_id, text, meta, emb in zip(ids, documents, metadatas, embeddings):
-                    conn_ins.execute(
-                        "INSERT INTO chunks (id, doc_id, text, window_context, domain, "
-                        "jenis, judul, nomor, sektor, status, filename, doc_category, "
-                        "visibility, user_id, embedding, sparse_legacy) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-                        "%s::vector, TRUE) "
-                        "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
-                        "window_context = EXCLUDED.window_context, "
-                        "embedding = EXCLUDED.embedding",
-                        (chunk_id, meta.get("reg_id"), text, meta.get("window_context"),
-                         meta.get("domain"), meta.get("jenis"), meta.get("judul"),
-                         meta.get("nomor"), meta.get("sektor"), meta.get("status"),
-                         meta.get("filename"), meta.get("doc_category"),
-                         meta.get("visibility"), meta.get("user_id"), emb))
+            rows_to_insert = [
+                (
+                    chunk_id, meta.get("reg_id"), text, meta.get("window_context"),
+                    meta.get("domain"), meta.get("jenis"), meta.get("judul"),
+                    meta.get("nomor"), meta.get("sektor"), meta.get("status"),
+                    meta.get("filename"), meta.get("doc_category"),
+                    meta.get("visibility"), meta.get("user_id"),
+                    meta.get("page_start"), meta.get("page_end"),
+                    meta.get("pasal_number"), meta.get("section_path"),
+                    meta.get("version_label") or "v1.0",
+                    meta.get("approval_status") or "disahkan",
+                    is_active_law,
+                    emb,
+                )
+                for chunk_id, text, meta, emb in zip(ids, documents, metadatas, embeddings)
+            ]
+            with pg_service.get_conn() as conn_ins, conn_ins.cursor() as cur_ins:
+                cur_ins.executemany(
+                    "INSERT INTO chunks (id, doc_id, text, window_context, domain, "
+                    "jenis, judul, nomor, sektor, status, filename, doc_category, "
+                    "visibility, user_id, page_start, page_end, pasal_number, section_path, "
+                    "version_label, approval_status, is_active_law, embedding, sparse_legacy) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                    "%s, %s, %s, %s, %s, %s, %s, %s::halfvec, TRUE) "
+                    "ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text, "
+                    "window_context = EXCLUDED.window_context, "
+                    "page_start = EXCLUDED.page_start, page_end = EXCLUDED.page_end, "
+                    "pasal_number = EXCLUDED.pasal_number, section_path = EXCLUDED.section_path, "
+                    "version_label = EXCLUDED.version_label, approval_status = EXCLUDED.approval_status, "
+                    "is_active_law = EXCLUDED.is_active_law, "
+                    "embedding = EXCLUDED.embedding",
+                    rows_to_insert,
+                )
             print(f"Successfully added {len(documents)} chunks to the PG store!")
             
             # (the legacy chunks_fts injection is gone -- sparse_legacy=TRUE on
@@ -754,9 +759,9 @@ def ingest_document_background(file_path: str, doc_id: str, filename: str, nomor
         except:
             pass
 
-# ─────────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Knowledge Graph Endpoints
-# ─────────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 @router.delete("/repository/document/{doc_id}")
@@ -821,7 +826,7 @@ async def delete_document(doc_id: str, current_user: dict = Depends(auth.require
     from services.db_service import log_audit, record_upload_event
     log_audit(current_user.get("id", ""), "DELETE_DOCUMENT", doc_id, f"Menghapus dokumen: {judul}")
 
-    # 7. Upload history (no-op UPDATE for non-upload docs — they have no row):
+    # 7. Upload history (no-op UPDATE for non-upload docs â€” they have no row):
     # pending-queue deletes are rejections; everything else is a plain delete.
     # 'Memproses' rows can only be deleted when stale (the M4 guard above
     # rejects while the task is RUNNING), so deleting one is also a rejection.
@@ -830,11 +835,11 @@ async def delete_document(doc_id: str, current_user: dict = Depends(auth.require
  
     return {"message": "Dokumen berhasil dihapus."}
 
-# ─────────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Pending confirmation & failed-document cleanup endpoints
-# (moved verbatim from api/main.py during the Phase 2 refactor — same paths,
+# (moved verbatim from api/main.py during the Phase 2 refactor â€” same paths,
 #  same auth; /api prefix comes from this router)
-# ─────────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class ConfirmPendingRequest(BaseModel):
     klasifikasi: str
@@ -870,7 +875,7 @@ async def confirm_pending_document(
         if not tax:
             raise HTTPException(status_code=400, detail="Jenis dokumen tidak ada dalam taksonomi aktif.")
 
-    # Update DB — approval_mode='manual' records that a human confirmed this
+    # Update DB â€” approval_mode='manual' records that a human confirmed this
     # doc through the pending queue (vs 'auto' for confidence-gated approvals).
     pg_service.execute(
         "UPDATE regulations SET status = 'Berlaku', klasifikasi = %s, jenis = %s, "
@@ -920,9 +925,9 @@ async def delete_failed_documents(current_user: dict = Depends(auth.require_role
     return {"message": f"Berhasil menghapus {deleted_count} dokumen yang gagal."}
 
 
-# ─────────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # Live Regulation Freshness & Status Verification Endpoints
-# ─────────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class BatchVerifyRequest(BaseModel):
     regulation_ids: list[int]
@@ -1149,10 +1154,12 @@ async def search_regulations_endpoint(
     limit: int = 12,
     current_user: dict = Depends(auth.get_current_user),
 ):
-    """Local-first autocomplete search across the regulation catalog."""
+    """Local-first autocomplete search across the regulation catalog (RBAC-enforced)."""
+    if rbac_policy.is_admin_blocked(current_user):
+        raise HTTPException(status_code=403, detail="Admin sistem tidak memiliki kewenangan untuk mengakses repositori dokumen.")
     from services.scraper.reg_search import search_regulations_catalog
 
-    results = await asyncio.to_thread(search_regulations_catalog, q, limit)
+    results = await asyncio.to_thread(search_regulations_catalog, q, limit, current_user)
     return {"results": results}
 
 
@@ -1228,6 +1235,14 @@ async def import_workspace_reference(
         if req.mode == "catalog":
             if not req.regulation_id:
                 raise HTTPException(status_code=400, detail="regulation_id is required.")
+            reg_row = pg_service.query_one(
+                "SELECT id, klasifikasi, status FROM regulations WHERE id::text = %s",
+                (str(req.regulation_id),),
+            )
+            if not reg_row:
+                raise HTTPException(status_code=404, detail="Regulation not found.")
+            if not rbac_policy.can_access_regulation(current_user, reg_row):
+                raise HTTPException(status_code=403, detail="Anda tidak memiliki akses ke dokumen ini.")
             result = await asyncio.to_thread(
                 import_catalog_regulation_to_workspace,
                 report_id,
@@ -1250,3 +1265,227 @@ async def import_workspace_reference(
         raise HTTPException(status_code=400, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+# ── Case 19: KB Versioning & Lifecycle Endpoints ──────────────────────────────
+
+class DocumentStatusUpdateRequest(BaseModel):
+    approval_status: str  # 'draft' | 'disahkan' | 'tidak_berlaku' | 'dicabut'
+
+
+@router.post("/repository/document/{doc_id}/new-version")
+async def create_document_new_version(
+    doc_id: str,
+    background_tasks: BackgroundTasks,
+    file: Optional[UploadFile] = File(None),
+    version_label: str = Form("v2.0"),
+    effective_date: Optional[str] = Form(None),
+    approval_status: str = Form("draft"),
+    current_user: dict = Depends(auth.require_role("manajer")),
+):
+    """Publish or stage a new version of an existing regulation/SOP/policy (Case 19)."""
+    from services.db_service import log_audit
+
+    if approval_status not in ("draft", "disahkan"):
+        raise HTTPException(status_code=400, detail="approval_status must be 'draft' or 'disahkan'.")
+    role_level = auth.get_role_level(current_user.get("role", "pengguna"))
+    if approval_status == "disahkan" and role_level < 5:
+        raise HTTPException(status_code=403, detail="Hanya Sekretaris Perusahaan yang dapat langsung mengesahkan versi baru.")
+
+    old_reg = pg_service.query_one(
+        "SELECT id, judul, nomor, jenis, sektor, klasifikasi, domain, document_group_id, version_number "
+        "FROM regulations WHERE id::text = %s",
+        (doc_id,),
+    )
+    if not old_reg:
+        raise HTTPException(status_code=404, detail="Dokumen asal tidak ditemukan.")
+
+    group_id = old_reg.get("document_group_id") or str(old_reg["id"])
+    max_row = pg_service.query_one(
+        "SELECT COALESCE(MAX(version_number), 1) AS max_v FROM regulations "
+        "WHERE document_group_id = %s OR id::text = %s",
+        (group_id, str(old_reg["id"])),
+    ) or {}
+    next_version_num = int(max_row.get("max_v") or 1) + 1
+
+    saved_path = ""
+    filename = f"{old_reg.get('judul') or 'document'}_{version_label}.pdf"
+    if file is not None and getattr(file, "filename", None):
+        import shutil, uuid
+        clean_name = os.path.basename(file.filename)
+        os.makedirs(PDFS_DIR, exist_ok=True)
+        saved_path = os.path.join(PDFS_DIR, f"{str(uuid.uuid4())[:8]}_{clean_name}")
+        with open(saved_path, "wb") as buf:
+            shutil.copyfileobj(file.file, buf)
+        filename = clean_name
+
+    new_status = "Berlaku" if approval_status == "disahkan" else "Draft"
+    with pg_service.get_conn() as conn:
+        with conn.transaction():
+            # Ensure original doc is anchored to group_id
+            conn.execute(
+                "UPDATE regulations SET document_group_id = COALESCE(document_group_id, %s) WHERE id::text = %s",
+                (group_id, str(old_reg["id"])),
+            )
+            inserted = conn.execute(
+                "INSERT INTO regulations "
+                "(judul, download_url, nomor, jenis, sektor, status, detail_url, local_path, klasifikasi, domain, "
+                " document_group_id, version_number, version_label, effective_date, approval_status) "
+                "VALUES (%s, '', %s, %s, %s, %s, NULL, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (
+                    old_reg.get("judul"),
+                    f"{old_reg.get('nomor') or 'DOC'}-{version_label}",
+                    old_reg.get("jenis"),
+                    old_reg.get("sektor"),
+                    new_status,
+                    saved_path,
+                    old_reg.get("klasifikasi") or "Umum",
+                    old_reg.get("domain") or "Custom",
+                    group_id,
+                    next_version_num,
+                    version_label,
+                    effective_date,
+                    approval_status,
+                ),
+            ).fetchone()
+            new_id = str(inserted["id"])
+
+            if approval_status == "disahkan":
+                conn.execute(
+                    "UPDATE regulations SET approval_status = 'tidak_berlaku', status = 'Tidak Berlaku', "
+                    "superseded_by_id = %s, archived_at = NOW() "
+                    "WHERE document_group_id = %s AND id::text <> %s AND approval_status = 'disahkan'",
+                    (int(new_id), group_id, new_id),
+                )
+                conn.execute(
+                    "UPDATE chunks SET is_active_law = FALSE, approval_status = 'tidak_berlaku' "
+                    "WHERE doc_id IN (SELECT id::text FROM regulations WHERE document_group_id = %s AND id::text <> %s)",
+                    (group_id, new_id),
+                )
+
+    log_audit(
+        user_id=current_user["id"],
+        action_type="CREATE_DOC_VERSION",
+        resource_id=new_id,
+        details=f"group={group_id}, version={version_label}, approval_status={approval_status}",
+    )
+
+    if saved_path:
+        background_tasks.add_task(
+            ingest_document_background,
+            saved_path,
+            new_id,
+            filename,
+            f"{old_reg.get('nomor') or 'DOC'}-{version_label}",
+            old_reg.get("jenis") or "SOP",
+            old_reg.get("sektor") or "Internal",
+            new_status,
+            old_reg.get("klasifikasi") or "Umum",
+        )
+
+    return {
+        "status": "success",
+        "id": new_id,
+        "document_group_id": group_id,
+        "version_number": next_version_num,
+        "version_label": version_label,
+        "approval_status": approval_status,
+    }
+
+
+@router.patch("/repository/document/{doc_id}/status")
+async def update_document_approval_status(
+    doc_id: str,
+    req: DocumentStatusUpdateRequest,
+    current_user: dict = Depends(auth.require_role("sekretaris perusahaan")),
+):
+    """Transition document approval_status and atomically sync chunks.is_active_law (Case 19)."""
+    from services.db_service import log_audit
+    from services import kb_sync
+
+    allowed_states = ("draft", "disahkan", "tidak_berlaku", "dicabut")
+    target = (req.approval_status or "").strip().lower()
+    if target not in allowed_states:
+        raise HTTPException(status_code=400, detail=f"approval_status must be one of {allowed_states}")
+
+    reg = pg_service.query_one(
+        "SELECT id, document_group_id, approval_status FROM regulations WHERE id::text = %s",
+        (doc_id,),
+    )
+    if not reg:
+        raise HTTPException(status_code=404, detail="Dokumen tidak ditemukan.")
+
+    is_active = target == "disahkan"
+    status_label = {
+        "disahkan": "Berlaku",
+        "draft": "Draft",
+        "tidak_berlaku": "Tidak Berlaku",
+        "dicabut": "Dicabut",
+    }[target]
+    legal_status = "dicabut" if target == "dicabut" else ("berlaku" if is_active else "tidak_berlaku")
+
+    with pg_service.get_conn() as conn:
+        with conn.transaction():
+            conn.execute(
+                "UPDATE regulations SET approval_status = %s, status = %s, legal_status = %s, "
+                "archived_at = CASE WHEN %s IN ('tidak_berlaku', 'dicabut') THEN COALESCE(archived_at, NOW()) ELSE NULL END "
+                "WHERE id::text = %s",
+                (target, status_label, legal_status, target, doc_id),
+            )
+            conn.execute(
+                "UPDATE chunks SET is_active_law = %s, approval_status = %s WHERE doc_id = %s",
+                (is_active, target, doc_id),
+            )
+            group_id = reg.get("document_group_id")
+            if is_active and group_id:
+                conn.execute(
+                    "UPDATE regulations SET approval_status = 'tidak_berlaku', status = 'Tidak Berlaku', "
+                    "superseded_by_id = %s, archived_at = NOW() "
+                    "WHERE document_group_id = %s AND id::text <> %s AND approval_status = 'disahkan'",
+                    (int(doc_id) if doc_id.isdigit() else None, group_id, doc_id),
+                )
+                conn.execute(
+                    "UPDATE chunks SET is_active_law = FALSE, approval_status = 'tidak_berlaku' "
+                    "WHERE doc_id IN (SELECT id::text FROM regulations WHERE document_group_id = %s AND id::text <> %s)",
+                    (group_id, doc_id),
+                )
+
+    try:
+        kb_sync.mark_all_reports_stale(f"doc_status_{target}")
+    except Exception:
+        pass
+    log_audit(
+        user_id=current_user["id"],
+        action_type="UPDATE_DOC_STATUS",
+        resource_id=doc_id,
+        details=f"approval_status={target}, is_active_law={is_active}",
+    )
+    return {"status": "updated", "doc_id": doc_id, "approval_status": target, "is_active_law": is_active}
+
+
+@router.get("/repository/document/{doc_id}/versions")
+async def get_document_versions(
+    doc_id: str,
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Return full version lineage for a document, enforcing RBAC per version."""
+    reg = pg_service.query_one(
+        "SELECT id, klasifikasi, status, document_group_id FROM regulations WHERE id::text = %s",
+        (doc_id,),
+    )
+    if not reg:
+        raise HTTPException(status_code=404, detail="Dokumen tidak ditemukan.")
+    if not rbac_policy.can_access_regulation(current_user, reg):
+        raise HTTPException(status_code=403, detail="Anda tidak memiliki akses ke dokumen ini.")
+
+    group_id = reg.get("document_group_id") or str(reg["id"])
+    rows = pg_service.query(
+        "SELECT id, judul, nomor, klasifikasi, status, legal_status, "
+        "document_group_id, version_number, version_label, effective_date, "
+        "approval_status, superseded_by_id, archived_at "
+        "FROM regulations WHERE document_group_id = %s OR id::text = %s "
+        "ORDER BY version_number DESC, id DESC",
+        (group_id, str(reg["id"])),
+    )
+    visible = [r for r in rows if rbac_policy.can_access_regulation(current_user, r)]
+    return {"document_group_id": group_id, "versions": visible}

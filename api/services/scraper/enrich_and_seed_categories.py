@@ -41,18 +41,18 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.atrbpn.go.id/uu-5-1960",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 5 TAHUN 1960 TENTANG PERATURAN DASAR POKOK-POKOK AGRARIA\n\n"
-            "Pasal 16 — Hak-hak atas tanah sebagai yang dimaksud dalam Pasal 4 ayat (1) ialah:\n"
+            "Pasal 16 â€” Hak-hak atas tanah sebagai yang dimaksud dalam Pasal 4 ayat (1) ialah:\n"
             "a. hak milik (HM);\n"
             "b. hak guna usaha (HGU);\n"
             "c. hak guna bangunan (HGB);\n"
             "d. hak pakai;\n"
             "e. hak sewa;\n"
             "f. hak membuka tanah dan hak memungut hasil hutan.\n\n"
-            "Pasal 19 — Untuk menjamin kepastian hukum oleh Pemerintah diadakan pendaftaran tanah di seluruh wilayah "
+            "Pasal 19 â€” Untuk menjamin kepastian hukum oleh Pemerintah diadakan pendaftaran tanah di seluruh wilayah "
             "Republik Indonesia menurut ketentuan-ketentuan yang diatur dengan Peraturan Pemerintah.\n\n"
-            "Pasal 21 — Hanya warga negara Indonesia dapat mempunyai hak milik. Badan-badan hukum yang dapat mempunyai "
+            "Pasal 21 â€” Hanya warga negara Indonesia dapat mempunyai hak milik. Badan-badan hukum yang dapat mempunyai "
             "hak milik dan syarat-syaratnya ditetapkan oleh Pemerintah.\n\n"
-            "Pasal 35 — Hak Guna Bangunan (HGB) adalah hak untuk mendirikan dan mempunyai bangunan-bangunan atas tanah "
+            "Pasal 35 â€” Hak Guna Bangunan (HGB) adalah hak untuk mendirikan dan mempunyai bangunan-bangunan atas tanah "
             "yang bukan miliknya sendiri, dengan jangka waktu paling lama 30 tahun dan dapat diperpanjang paling lama 20 tahun."
         ),
     },
@@ -67,9 +67,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pu.go.id/uu-2-2017",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 2 TAHUN 2017 TENTANG JASA KONSTRUKSI\n\n"
-            "Pasal 46 — Pengaturan hubungan kerja antara Pengguna Jasa dan Penyedia Jasa harus dituangkan dalam "
+            "Pasal 46 â€” Pengaturan hubungan kerja antara Pengguna Jasa dan Penyedia Jasa harus dituangkan dalam "
             "Kontrak Kerja Konstruksi.\n\n"
-            "Pasal 47 — Kontrak Kerja Konstruksi paling sedikit harus mencakup uraian mengenai:\n"
+            "Pasal 47 â€” Kontrak Kerja Konstruksi paling sedikit harus mencakup uraian mengenai:\n"
             "a. para pihak, memuat secara jelas identitas para pihak;\n"
             "b. rumusan pekerjaan, memuat uraian yang jelas dan rinci tentang lingkup kerja, nilai pekerjaan, harga satuan, "
             "lumsum, dan batasan waktu pelaksanaan;\n"
@@ -83,10 +83,10 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
             "j. keadaan memaksa (force majeure);\n"
             "k. kegagalan bangunan;\n"
             "l. pelindungan pekerja, memuat ketentuan tentang kewajiban para pihak dalam pelaksanaan keselamatan dan kesehatan kerja konstruksi (K3 Konstruksi).\n\n"
-            "Pasal 50 — Kontrak Kerja Konstruksi dibuat dalam bahasa Indonesia. Dalam hal Kontrak Kerja Konstruksi dilakukan "
+            "Pasal 50 â€” Kontrak Kerja Konstruksi dibuat dalam bahasa Indonesia. Dalam hal Kontrak Kerja Konstruksi dilakukan "
             "dengan pihak asing, harus dibuat dalam bahasa Indonesia dan bahasa Inggris, dan dalam hal terjadi perselisihan "
             "maka yang berlaku adalah Kontrak Kerja Konstruksi dalam bahasa Indonesia.\n\n"
-            "Pasal 65 — Penyedia Jasa wajib bertanggung jawab atas Kegagalan Bangunan dalam jangka waktu yang ditentukan "
+            "Pasal 65 â€” Penyedia Jasa wajib bertanggung jawab atas Kegagalan Bangunan dalam jangka waktu yang ditentukan "
             "sesuai dengan rencana umur konstruksi paling lama 10 (sepuluh) tahun sejak tanggal penyerahan akhir layanan jasa konstruksi."
         ),
     },
@@ -101,13 +101,13 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pu.go.id/uu-20-2011",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 20 TAHUN 2011 TENTANG RUMAH SUSUN\n\n"
-            "Pasal 42 — Pelaku pembangunan dapat melakukan pemasaran sebelum pembangunan rumah susun dilaksanakan "
+            "Pasal 42 â€” Pelaku pembangunan dapat melakukan pemasaran sebelum pembangunan rumah susun dilaksanakan "
             "melalui Perjanjian Pengikatan Jual Beli (PPJB) setelah memenuhi kepastian atas status kepemilikan tanah, "
             "kepastian peruntukan ruang, kepastian ketersediaan prasarana, sarana, dan utilitas umum, keterbangunan "
             "paling sedikit 20% (dua puluh persen), dan hal yang diperjanjikan.\n\n"
-            "Pasal 47 — Sebagai tanda bukti kepemilikan atas Satuan Rumah Susun (Sarusun) di atas tanah hak milik, HGB, "
+            "Pasal 47 â€” Sebagai tanda bukti kepemilikan atas Satuan Rumah Susun (Sarusun) di atas tanah hak milik, HGB, "
             "atau hak pakai di atas tanah negara diterbitkan Sertifikat Hak Milik Satuan Rumah Susun (SHMSRS).\n\n"
-            "Pasal 74 — Pemilik Sarusun wajib membentuk Perhimpunan Pemilik dan Penghuni Satuan Rumah Susun (PPPSRS) "
+            "Pasal 74 â€” Pemilik Sarusun wajib membentuk Perhimpunan Pemilik dan Penghuni Satuan Rumah Susun (PPPSRS) "
             "paling lambat sebelum masa transisi berakhir yakni 1 tahun sejak penyerahan pertama kali sarusun."
         ),
     },
@@ -122,12 +122,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pu.go.id/uu-1-2011",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 1 TAHUN 2011 TENTANG PERUMAHAN DAN KAWASAN PERMUKIMAN\n\n"
-            "Pasal 42 — Rumah tunggal, rumah deret, dan/atau rumah susun yang masih dalam tahap proses pembangunan "
+            "Pasal 42 â€” Rumah tunggal, rumah deret, dan/atau rumah susun yang masih dalam tahap proses pembangunan "
             "dapat dipasarkan melalui sistem perjanjian pendahuluan jual beli (PPJB) sesuai dengan ketentuan peraturan "
             "perundang-undangan setelah memenuhi persyaratan kepastian atas status penguasaan tanah, hal yang diperjanjikan, "
             "kepemilikan izin mendirikan bangunan (PBG), ketersediaan prasarana, sarana, dan utilitas umum, serta "
             "keterbangunan perumahan paling sedikit 20%.\n\n"
-            "Pasal 134 — Setiap orang dilarang menyelenggarakan pembangunan perumahan yang tidak membangun perumahan "
+            "Pasal 134 â€” Setiap orang dilarang menyelenggarakan pembangunan perumahan yang tidak membangun perumahan "
             "sesuai dengan kriteria, spesifikasi, persyaratan, prasarana, sarana, dan utilitas umum yang diperjanjikan."
         ),
     },
@@ -142,14 +142,14 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.atrbpn.go.id/uu-4-1996",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 4 TAHUN 1996 TENTANG HAK TANGGUNGAN ATAS TANAH\n\n"
-            "Pasal 1 — Hak Tanggungan adalah hak jaminan yang dibebankan pada hak atas tanah sebagaimana dimaksud dalam "
+            "Pasal 1 â€” Hak Tanggungan adalah hak jaminan yang dibebankan pada hak atas tanah sebagaimana dimaksud dalam "
             "UUPA, berikut atau tidak berikut benda-benda lain yang merupakan satu kesatuan dengan tanah itu, untuk "
             "pelunasan utang tertentu, yang memberikan kedudukan yang diutamakan kepada kreditor tertentu terhadap kreditor-kreditor lain.\n\n"
-            "Pasal 10 — Pemberian Hak Tanggungan didahului dengan janji untuk memberikan Hak Tanggungan sebagai jaminan "
+            "Pasal 10 â€” Pemberian Hak Tanggungan didahului dengan janji untuk memberikan Hak Tanggungan sebagai jaminan "
             "pelunasan utang tertentu dan dilakukan dengan pembuatan Akta Pemberian Hak Tanggungan (APHT) oleh PPAT.\n\n"
-            "Pasal 12 — Janji yang memberikan kewenangan kepada pemegang Hak Tanggungan untuk memiliki objek Hak Tanggungan "
+            "Pasal 12 â€” Janji yang memberikan kewenangan kepada pemegang Hak Tanggungan untuk memiliki objek Hak Tanggungan "
             "apabila debitor cidera janji, batal demi hukum.\n\n"
-            "Pasal 20 — Apabila debitor cidera janji, pemegang Hak Tanggungan pertama mempunyai hak untuk menjual objek "
+            "Pasal 20 â€” Apabila debitor cidera janji, pemegang Hak Tanggungan pertama mempunyai hak untuk menjual objek "
             "Hak Tanggungan atas kekuasaan sendiri melalui pelelangan umum (parate eksekusi)."
         ),
     },
@@ -164,10 +164,10 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.atrbpn.go.id/pp-18-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 18 TAHUN 2021 TENTANG HAK PENGELOLAAN, HAK ATAS TANAH, SATUAN RUMAH SUSUN, DAN PENDAFTARAN TANAH\n\n"
-            "Pasal 37 — Hak Guna Bangunan (HGB) di atas Tanah Negara dan Tanah Hak Pengelolaan diberikan untuk jangka waktu "
+            "Pasal 37 â€” Hak Guna Bangunan (HGB) di atas Tanah Negara dan Tanah Hak Pengelolaan diberikan untuk jangka waktu "
             "paling lama 30 tahun, diperpanjang untuk jangka waktu paling lama 20 tahun, dan diperbarui untuk jangka waktu "
             "paling lama 30 tahun.\n\n"
-            "Pasal 84 — Penyelenggaraan dan pelaksanaan Pendaftaran Tanah dapat dilakukan secara elektronik (Sertipikat Elektronik). "
+            "Pasal 84 â€” Penyelenggaraan dan pelaksanaan Pendaftaran Tanah dapat dilakukan secara elektronik (Sertipikat Elektronik). "
             "Hasil penyelenggaraan dan pelaksanaan Pendaftaran Tanah secara elektronik berupa data, informasi elektronik, "
             "dan/atau dokumen elektronik merupakan alat bukti hukum yang sah."
         ),
@@ -183,9 +183,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pu.go.id/pp-22-2020",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 22 TAHUN 2020 TENTANG PERATURAN PELAKSANAAN UU JASA KONSTRUKSI\n\n"
-            "Pasal 75 — Kontrak Kerja Konstruksi mengatur jaminan pelaksanaan, jaminan uang muka, jaminan pemeliharaan, "
+            "Pasal 75 â€” Kontrak Kerja Konstruksi mengatur jaminan pelaksanaan, jaminan uang muka, jaminan pemeliharaan, "
             "retensi pembayaran, dan tata cara serah terima pekerjaan konstruksi (Provisional Hand Over / PHO dan Final Hand Over / FHO).\n\n"
-            "Pasal 85 — Penyelesaian sengketa Kontrak Kerja Konstruksi di luar pengadilan dilakukan melalui tahapan: "
+            "Pasal 85 â€” Penyelesaian sengketa Kontrak Kerja Konstruksi di luar pengadilan dilakukan melalui tahapan: "
             "musyawarah untuk mufakat, mediasi, konsiliasi, Dewan Sengketa Konstruksi (Dispute Board), atau arbitrase."
         ),
     },
@@ -200,7 +200,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pu.go.id/pp-16-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 16 TAHUN 2021 TENTANG BANGUNAN GEDUNG\n\n"
-            "Pasal 253 — Persetujuan Bangunan Gedung (PBG) wajib dimiliki oleh pemilik bangunan gedung sebelum pelaksanaan "
+            "Pasal 253 â€” Persetujuan Bangunan Gedung (PBG) wajib dimiliki oleh pemilik bangunan gedung sebelum pelaksanaan "
             "konstruksi. Pemanfaatan Bangunan Gedung wajib dilengkapi dengan Sertifikat Laik Fungsi (SLF) yang diterbitkan "
             "oleh Pemerintah Daerah berdasarkan pemeriksaan kelaikan fungsi bangunan gedung."
         ),
@@ -218,13 +218,13 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.menlhk.go.id/uu-32-2009",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 32 TAHUN 2009 TENTANG PERLINDUNGAN DAN PENGELOLAAN LINGKUNGAN HIDUP\n\n"
-            "Pasal 22 — Setiap usaha dan/atau kegiatan yang berdampak penting terhadap lingkungan hidup wajib memiliki "
+            "Pasal 22 â€” Setiap usaha dan/atau kegiatan yang berdampak penting terhadap lingkungan hidup wajib memiliki "
             "Analisis Mengenai Dampak Lingkungan Hidup (AMDAL).\n\n"
-            "Pasal 34 — Setiap usaha dan/atau kegiatan yang tidak termasuk dalam kriteria wajib AMDAL wajib memiliki "
+            "Pasal 34 â€” Setiap usaha dan/atau kegiatan yang tidak termasuk dalam kriteria wajib AMDAL wajib memiliki "
             "Upaya Pengelolaan Lingkungan Hidup dan Upaya Pemantauan Lingkungan Hidup (UKL-UPL).\n\n"
-            "Pasal 59 — Setiap orang yang menghasilkan limbah bahan berbahaya dan beracun (Limbah B3) wajib melakukan "
+            "Pasal 59 â€” Setiap orang yang menghasilkan limbah bahan berbahaya dan beracun (Limbah B3) wajib melakukan "
             "pengelolaan limbah B3 yang dihasilkannya.\n\n"
-            "Pasal 88 — Tanggung Jawab Mutlak (Strict Liability): Setiap orang yang tindakannya, usahanya, dan/atau "
+            "Pasal 88 â€” Tanggung Jawab Mutlak (Strict Liability): Setiap orang yang tindakannya, usahanya, dan/atau "
             "kegiatannya menggunakan B3, menghasilkan dan/atau mengelola limbah B3, dan/atau yang menimbulkan ancaman "
             "serius terhadap lingkungan hidup bertanggung jawab mutlak atas kerugian yang terjadi tanpa perlu pembuktian unsur kesalahan."
         ),
@@ -240,17 +240,17 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.esdm.go.id/uu-3-2020",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 3 TAHUN 2020 TENTANG PERTAMBANGAN MINERAL DAN BATUBARA (UU MINERBA)\n\n"
-            "Pasal 35 — Usaha Pertambangan dilaksanakan berdasarkan Perizinan Berusaha dari Pemerintah Pusat yang terdiri atas:\n"
+            "Pasal 35 â€” Usaha Pertambangan dilaksanakan berdasarkan Perizinan Berusaha dari Pemerintah Pusat yang terdiri atas:\n"
             "a. Izin Usaha Pertambangan (IUP);\n"
             "b. Izin Usaha Pertambangan Khusus (IUPK);\n"
             "c. Izin Pertambangan Rakyat (IPR);\n"
             "d. Surat Izin Penambangan Batuan (SIPB);\n"
             "e. Izin Usaha Jasa Pertambangan (IUJP).\n\n"
-            "Pasal 99 — Pemegang IUP dan IUPK wajib menyusun dan menyerahkan rencana Reklamasi dan rencana Pascatambang "
+            "Pasal 99 â€” Pemegang IUP dan IUPK wajib menyusun dan menyerahkan rencana Reklamasi dan rencana Pascatambang "
             "serta menempatkan dana jaminan Reklamasi dan dana jaminan Pascatambang.\n\n"
-            "Pasal 102 — Pemegang IUP atau IUPK tahap kegiatan Operasi Produksi wajib meningkatkan nilai tambah sumber daya "
+            "Pasal 102 â€” Pemegang IUP atau IUPK tahap kegiatan Operasi Produksi wajib meningkatkan nilai tambah sumber daya "
             "mineral dan/atau batubara melalui kegiatan pengolahan dan/atau pemurnian (hilirisasi) di dalam negeri.\n\n"
-            "Pasal 112 — Badan usaha pemegang IUP atau IUPK yang sahamnya dimiliki oleh asing wajib melakukan divestasi "
+            "Pasal 112 â€” Badan usaha pemegang IUP atau IUPK yang sahamnya dimiliki oleh asing wajib melakukan divestasi "
             "saham secara bertahap sebesar 51% kepada Pemerintah Pusat, Pemerintah Daerah, BUMN, BUMD, dan/atau Badan Usaha Swasta Nasional."
         ),
     },
@@ -265,11 +265,11 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.esdm.go.id/uu-30-2009",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 30 TAHUN 2009 TENTANG KETENAGALISTRIKAN\n\n"
-            "Pasal 10 — Usaha penyediaan tenaga listrik untuk kepentingan umum meliputi pembangkitan tenaga listrik, "
+            "Pasal 10 â€” Usaha penyediaan tenaga listrik untuk kepentingan umum meliputi pembangkitan tenaga listrik, "
             "transmisi tenaga listrik, distribusi tenaga listrik, dan/atau penjualan tenaga listrik.\n\n"
-            "Pasal 27 — Perjanjian jual beli tenaga listrik (Power Purchase Agreement / PPA) antara pemegang izin usaha "
+            "Pasal 27 â€” Perjanjian jual beli tenaga listrik (Power Purchase Agreement / PPA) antara pemegang izin usaha "
             "penyediaan tenaga listrik dan badan usaha pembangkitan listrik wajib mendapat persetujuan Menteri ESDM.\n\n"
-            "Pasal 44 — Setiap kegiatan usaha ketenagalistrikan wajib memenuhi ketentuan Keselamatan Ketenagalistrikan (K2) "
+            "Pasal 44 â€” Setiap kegiatan usaha ketenagalistrikan wajib memenuhi ketentuan Keselamatan Ketenagalistrikan (K2) "
             "dan setiap peralatan serta instalasi tenaga listrik wajib memiliki Sertifikat Laik Operasi (SLO)."
         ),
     },
@@ -284,10 +284,10 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.esdm.go.id/uu-22-2001",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 22 TAHUN 2001 TENTANG MINYAK DAN GAS BUMI\n\n"
-            "Pasal 5 — Kegiatan usaha Minyak dan Gas Bumi terdiri atas Kegiatan Usaha Hulu (Eksplorasi dan Eksploitasi) "
+            "Pasal 5 â€” Kegiatan usaha Minyak dan Gas Bumi terdiri atas Kegiatan Usaha Hulu (Eksplorasi dan Eksploitasi) "
             "yang dilaksanakan melalui Kontrak Kerja Sama (Production Sharing Contract / PSC) dan Kegiatan Usaha Hilir "
             "(Pengolahan, Pengangkutan, Penyimpanan, dan Niaga) yang dilaksanakan berdasarkan Perizinan Berusaha.\n\n"
-            "Pasal 22 — Badan Usaha atau Bentuk Usaha Tetap wajib menyerahkan paling banyak 25% bagiannya dari hasil "
+            "Pasal 22 â€” Badan Usaha atau Bentuk Usaha Tetap wajib menyerahkan paling banyak 25% bagiannya dari hasil "
             "produksi Minyak Bumi dan/atau Gas Bumi untuk memenuhi kebutuhan dalam negeri (Domestic Market Obligation / DMO)."
         ),
     },
@@ -302,9 +302,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.esdm.go.id/uu-30-2007",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 30 TAHUN 2007 TENTANG ENERGI\n\n"
-            "Pasal 20 — Penyediaan energi baru dan energi terbarukan (EBT) wajib ditingkatkan oleh Pemerintah dan Pemerintah "
+            "Pasal 20 â€” Penyediaan energi baru dan energi terbarukan (EBT) wajib ditingkatkan oleh Pemerintah dan Pemerintah "
             "Daerah sesuai dengan kewenangannya.\n\n"
-            "Pasal 25 — Konservasi energi nasional menjadi tanggung jawab Pemerintah, Pemerintah Daerah, pengusaha, dan "
+            "Pasal 25 â€” Konservasi energi nasional menjadi tanggung jawab Pemerintah, Pemerintah Daerah, pengusaha, dan "
             "masyarakat yang mencakup seluruh tahap pengelolaan energi."
         ),
     },
@@ -319,11 +319,11 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.menlhk.go.id/pp-22-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 22 TAHUN 2021 TENTANG PENYELENGGARAAN PERLINDUNGAN DAN PENGELOLAAN LINGKUNGAN HIDUP\n\n"
-            "Pasal 3 — Persetujuan Lingkungan yang terdiri atas Keputusan Kelayakan Lingkungan Hidup (AMDAL) atau "
+            "Pasal 3 â€” Persetujuan Lingkungan yang terdiri atas Keputusan Kelayakan Lingkungan Hidup (AMDAL) atau "
             "Pernyataan Kesanggupan Pengelolaan Lingkungan Hidup (PKPLH / UKL-UPL) wajib dimiliki oleh setiap Usaha "
             "dan/atau Kegiatan yang memiliki dampak penting atau tidak penting terhadap lingkungan dan merupakan prasyarat "
             "penerbitan Perizinan Berusaha.\n\n"
-            "Pasal 274 — Setiap Orang yang menghasilkan Limbah B3 wajib melakukan Pengelolaan Limbah B3 meliputi pengurangan, "
+            "Pasal 274 â€” Setiap Orang yang menghasilkan Limbah B3 wajib melakukan Pengelolaan Limbah B3 meliputi pengurangan, "
             "penyimpanan, pengumpulan, pengangkutan, pemanfaatan, pengolahan, dan/atau penimbunan."
         ),
     },
@@ -338,9 +338,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.esdm.go.id/pp-96-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 96 TAHUN 2021 TENTANG PELAKSANAAN KEGIATAN USAHA PERTAMBANGAN MINERAL DAN BATUBARA\n\n"
-            "Pasal 137 — Pemegang IUP atau IUPK dapat menyerahkan pelaksanaan kegiatan usaha jasa pertambangan kepada "
+            "Pasal 137 â€” Pemegang IUP atau IUPK dapat menyerahkan pelaksanaan kegiatan usaha jasa pertambangan kepada "
             "pemegang IUJP setelah mendapatkan persetujuan Rencana Kerja dan Anggaran Biaya (RKAB) Tahunan dari Menteri ESDM.\n\n"
-            "Pasal 139 — Pemegang IUP atau IUPK wajib mengutamakan perusahaan jasa pertambangan lokal dan/atau nasional "
+            "Pasal 139 â€” Pemegang IUP atau IUPK wajib mengutamakan perusahaan jasa pertambangan lokal dan/atau nasional "
             "serta penggunaan tingkat komponen dalam negeri (TKDN)."
         ),
     },
@@ -355,7 +355,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.menlhk.go.id/perpres-98-2021",
         "content": (
             "PERATURAN PRESIDEN REPUBLIK INDONESIA NOMOR 98 TAHUN 2021 TENTANG PENYELENGGARAAN NILAI EKONOMI KARBON\n\n"
-            "Pasal 47 — Penyelenggaraan Nilai Ekonomi Karbon (NEK) dilakukan melalui mekanisme:\n"
+            "Pasal 47 â€” Penyelenggaraan Nilai Ekonomi Karbon (NEK) dilakukan melalui mekanisme:\n"
             "a. Perdagangan Karbon (perdagangan emisi dan offset emisi GRK melalui bursa karbon maupun perdagangan langsung);\n"
             "b. Pembayaran Berbasis Kinerja (Result-Based Payment);\n"
             "c. Pungutan atas Karbon;\n"
@@ -375,16 +375,16 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/uu-28-2014",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 28 TAHUN 2014 TENTANG HAK CIPTA\n\n"
-            "Pasal 1 — Hak Cipta adalah hak eksklusif pencipta yang timbul secara otomatis berdasarkan prinsip deklaratif "
+            "Pasal 1 â€” Hak Cipta adalah hak eksklusif pencipta yang timbul secara otomatis berdasarkan prinsip deklaratif "
             "setelah suatu ciptaan diwujudkan dalam bentuk nyata tanpa mengurangi pembatasan sesuai dengan ketentuan "
             "peraturan perundang-undangan.\n\n"
-            "Pasal 4 — Hak Cipta sebagaimana dimaksud dalam Pasal 3 merupakan hak eksklusif yang terdiri atas hak moral dan hak ekonomi.\n\n"
-            "Pasal 36 — Kecuali diperjanjikan lain, Pencipta dan Pemegang Hak Cipta atas Ciptaan yang dibuat dalam "
+            "Pasal 4 â€” Hak Cipta sebagaimana dimaksud dalam Pasal 3 merupakan hak eksklusif yang terdiri atas hak moral dan hak ekonomi.\n\n"
+            "Pasal 36 â€” Kecuali diperjanjikan lain, Pencipta dan Pemegang Hak Cipta atas Ciptaan yang dibuat dalam "
             "hubungan kerja atau berdasarkan pesanan yaitu pihak yang membuat Ciptaan, namun apabila Ciptaan dibuat dalam "
             "hubungan dinas atau hubungan kerja di mana perjanjian kerja mengatur pengalihan, Pemegang Hak Cipta adalah Pemberi Kerja.\n\n"
-            "Pasal 80 — Pemegang Hak Cipta atau pemilik Hak Terkait berhak memberikan Lisensi kepada pihak lain berdasarkan "
+            "Pasal 80 â€” Pemegang Hak Cipta atau pemilik Hak Terkait berhak memberikan Lisensi kepada pihak lain berdasarkan "
             "perjanjian Lisensi tertulis untuk melaksanakan perbuatan hukum atas Ciptaan atau produk Hak Terkait.\n\n"
-            "Pasal 83 — Perjanjian Lisensi wajib dicatatkan oleh Menteri dalam daftar umum perjanjian Lisensi Hak Cipta "
+            "Pasal 83 â€” Perjanjian Lisensi wajib dicatatkan oleh Menteri dalam daftar umum perjanjian Lisensi Hak Cipta "
             "dengan dikenai biaya; apabila tidak dicatatkan, perjanjian Lisensi tidak mempunyai akibat hukum terhadap pihak ketiga."
         ),
     },
@@ -399,14 +399,14 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/uu-13-2016",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 13 TAHUN 2016 TENTANG PATEN\n\n"
-            "Pasal 1 — Paten adalah hak eksklusif yang diberikan oleh negara kepada inventor atas hasil invensinya di "
+            "Pasal 1 â€” Paten adalah hak eksklusif yang diberikan oleh negara kepada inventor atas hasil invensinya di "
             "bidang teknologi untuk jangka waktu tertentu melaksanakan sendiri invensi tersebut atau memberikan persetujuan "
             "kepada pihak lain untuk melaksanakannya.\n\n"
-            "Pasal 12 — Pemegang Paten atas Invensi yang dihasilkan oleh Inventor dalam hubungan kerja adalah pihak yang "
+            "Pasal 12 â€” Pemegang Paten atas Invensi yang dihasilkan oleh Inventor dalam hubungan kerja adalah pihak yang "
             "memberikan pekerjaan, kecuali diperjanjikan lain. Inventor berhak mendapatkan Imbalan yang wajar.\n\n"
-            "Pasal 22 — Paten diberikan untuk jangka waktu 20 (dua puluh) tahun terhitung sejak Tanggal Penerimaan dan "
+            "Pasal 22 â€” Paten diberikan untuk jangka waktu 20 (dua puluh) tahun terhitung sejak Tanggal Penerimaan dan "
             "tidak dapat diperpanjang. Paten Sederhana diberikan untuk jangka waktu 10 (sepuluh) tahun.\n\n"
-            "Pasal 76 — Pemegang Paten berhak memberikan Lisensi kepada pihak lain berdasarkan perjanjian Lisensi baik "
+            "Pasal 76 â€” Pemegang Paten berhak memberikan Lisensi kepada pihak lain berdasarkan perjanjian Lisensi baik "
             "eksklusif maupun non-eksklusif, dan wajib dicatatkan serta diumumkan oleh Menteri."
         ),
     },
@@ -421,12 +421,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/uu-20-2016",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 20 TAHUN 2016 TENTANG MEREK DAN INDIKASI GEOGRAFIS\n\n"
-            "Pasal 3 — Hak atas Merek diperoleh setelah Merek tersebut terdaftar (prinsip first-to-file).\n\n"
-            "Pasal 35 — Merek terdaftar mendapat pelindungan hukum untuk jangka waktu 10 (sepuluh) tahun sejak Tanggal "
+            "Pasal 3 â€” Hak atas Merek diperoleh setelah Merek tersebut terdaftar (prinsip first-to-file).\n\n"
+            "Pasal 35 â€” Merek terdaftar mendapat pelindungan hukum untuk jangka waktu 10 (sepuluh) tahun sejak Tanggal "
             "Penerimaan dan jangka waktu pelindungan itu dapat diperpanjang untuk jangka waktu yang sama.\n\n"
-            "Pasal 41 — Hak atas Merek terdaftar dapat beralih atau dialihkan karena pewarisan, wasiat, wakaf, hibah, "
+            "Pasal 41 â€” Hak atas Merek terdaftar dapat beralih atau dialihkan karena pewarisan, wasiat, wakaf, hibah, "
             "perjanjian, atau sebab lain yang dibenarkan oleh peraturan perundang-undangan.\n\n"
-            "Pasal 42 — Pemilik Merek terdaftar dapat memberikan Lisensi kepada pihak lain untuk menggunakan Merek tersebut "
+            "Pasal 42 â€” Pemilik Merek terdaftar dapat memberikan Lisensi kepada pihak lain untuk menggunakan Merek tersebut "
             "baik sebagian maupun seluruh jenis barang dan/atau jasa, dan perjanjian Lisensi wajib dimohonkan pencatatannya kepada Menteri."
         ),
     },
@@ -441,11 +441,11 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/uu-30-2000",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 30 TAHUN 2000 TENTANG RAHASIA DAGANG\n\n"
-            "Pasal 1 — Rahasia Dagang adalah informasi yang tidak diketahui oleh umum di bidang teknologi dan/atau bisnis, "
+            "Pasal 1 â€” Rahasia Dagang adalah informasi yang tidak diketahui oleh umum di bidang teknologi dan/atau bisnis, "
             "mempunyai nilai ekonomi karena berguna dalam kegiatan usaha, dan dijaga kerahasiaannya oleh pemilik Rahasia Dagang.\n\n"
-            "Pasal 3 — Rahasia Dagang mendapat perlindungan apabila informasi tersebut bersifat rahasia, mempunyai nilai "
+            "Pasal 3 â€” Rahasia Dagang mendapat perlindungan apabila informasi tersebut bersifat rahasia, mempunyai nilai "
             "ekonomi, dan dijaga kerahasiaannya melalui upaya sebagaimana mestinya (Non-Disclosure Agreement / klausul kerahasiaan).\n\n"
-            "Pasal 13 — Pelanggaran Rahasia Dagang juga terjadi apabila seseorang dengan sengaja mengungkapkan Rahasia "
+            "Pasal 13 â€” Pelanggaran Rahasia Dagang juga terjadi apabila seseorang dengan sengaja mengungkapkan Rahasia "
             "Dagang, mengingkari kesepakatan atau mengingkari kewajiban tertulis atau tidak tertulis untuk menjaga Rahasia Dagang yang bersangkutan."
         ),
     },
@@ -460,11 +460,11 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/uu-31-2000",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 31 TAHUN 2000 TENTANG DESAIN INDUSTRI\n\n"
-            "Pasal 1 — Desain Industri adalah suatu kreasi tentang bentuk, konfigurasi, atau komposisi garis atau warna, "
+            "Pasal 1 â€” Desain Industri adalah suatu kreasi tentang bentuk, konfigurasi, atau komposisi garis atau warna, "
             "atau garis dan warna, atau gabungan daripadanya yang berbentuk tiga dimensi atau dua dimensi yang memberikan "
             "kesan estetis dan dapat diwujudkan dalam pola tiga dimensi atau dua dimensi serta dapat dipakai untuk "
             "menghasilkan suatu produk, barang, komoditas industri, atau kerajinan tangan.\n\n"
-            "Pasal 5 — Perlindungan terhadap Hak Desain Industri diberikan untuk jangka waktu 10 (sepuluh) tahun terhitung sejak Tanggal Penerimaan."
+            "Pasal 5 â€” Perlindungan terhadap Hak Desain Industri diberikan untuk jangka waktu 10 (sepuluh) tahun terhitung sejak Tanggal Penerimaan."
         ),
     },
     {
@@ -478,7 +478,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/uu-32-2000",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 32 TAHUN 2000 TENTANG DESAIN TATA LETAK SIRKUIT TERPADU\n\n"
-            "Pasal 8 — Pemegang Hak memiliki hak eksklusif untuk melaksanakan Hak Desain Tata Letak Sirkuit Terpadu yang "
+            "Pasal 8 â€” Pemegang Hak memiliki hak eksklusif untuk melaksanakan Hak Desain Tata Letak Sirkuit Terpadu yang "
             "dimilikinya dan untuk melarang orang lain yang tanpa persetujuannya membuat, memakai, menjual, mengimpor, "
             "mengekspor dan/atau mengedarkan barang yang di dalamnya terdapat seluruh atau sebagian Desain yang telah diberi "
             "Hak Desain Tata Letak Sirkuit Terpadu untuk jangka waktu 10 tahun."
@@ -495,12 +495,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/pp-36-2018",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 36 TAHUN 2018 TENTANG PENCATATAN PERJANJIAN LISENSI KEKAYAAN INTELEKTUAL\n\n"
-            "Pasal 6 — Perjanjian Lisensi dilarang memuat ketentuan yang:\n"
+            "Pasal 6 â€” Perjanjian Lisensi dilarang memuat ketentuan yang:\n"
             "a. merugikan perekonomian Indonesia dan kepentingan nasional Indonesia;\n"
             "b. memuat pembatasan yang menghambat kemampuan bangsa Indonesia dalam melakukan pengalihan, penguasaan, dan pengembangan teknologi;\n"
             "c. mengakibatkan persaingan usaha tidak sehat;\n"
             "d. bertentangan dengan ketentuan peraturan perundang-undangan, nilai-nilai agama, kesusilaan, dan ketertiban umum.\n\n"
-            "Pasal 7 — Perjanjian Lisensi dibuat dalam bentuk tertulis paling sedikit memuat tanggal/tempat penandatanganan, "
+            "Pasal 7 â€” Perjanjian Lisensi dibuat dalam bentuk tertulis paling sedikit memuat tanggal/tempat penandatanganan, "
             "identitas pemberi dan penerima lisensi, objek lisensi, jangka waktu lisensi, wilayah berlaku, dan besaran royalti."
         ),
     },
@@ -515,7 +515,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://dgip.go.id/pp-56-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 56 TAHUN 2021 TENTANG PENGELOLAAN ROYALTI HAK CIPTA LAGU DAN/ATAU MUSIK\n\n"
-            "Pasal 3 — Setiap Orang dapat melakukan Penggunaan Secara Komersial lagu dan/atau musik dalam bentuk layanan "
+            "Pasal 3 â€” Setiap Orang dapat melakukan Penggunaan Secara Komersial lagu dan/atau musik dalam bentuk layanan "
             "publik yang bersifat komersial dengan membayar Royalti kepada Pencipta, Pemegang Hak Cipta, dan/atau pemilik "
             "Hak Terkait melalui Lembaga Manajemen Kolektif Nasional (LMKN)."
         ),
@@ -533,13 +533,13 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.kemkes.go.id/uu-17-2023",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 17 TAHUN 2023 TENTANG KESEHATAN\n\n"
-            "Pasal 173 — Fasilitas Pelayanan Kesehatan wajib menyelenggarakan Rekam Medis Elektronik (RME) dan menjaga "
+            "Pasal 173 â€” Fasilitas Pelayanan Kesehatan wajib menyelenggarakan Rekam Medis Elektronik (RME) dan menjaga "
             "kerahasiaan data kesehatan Pasien sesuai dengan ketentuan pelindungan data pribadi.\n\n"
-            "Pasal 189 — Setiap Rumah Sakit memiliki kewajiban memberikan pelayanan kesehatan yang aman, bermutu, antidiskriminasi, "
+            "Pasal 189 â€” Setiap Rumah Sakit memiliki kewajiban memberikan pelayanan kesehatan yang aman, bermutu, antidiskriminasi, "
             "dan efektif dengan mengutamakan kepentingan Pasien sesuai dengan standar pelayanan Rumah Sakit.\n\n"
-            "Pasal 193 — Rumah Sakit bertanggung jawab secara hukum terhadap semua kerugian yang ditimbulkan atas kelalaian "
+            "Pasal 193 â€” Rumah Sakit bertanggung jawab secara hukum terhadap semua kerugian yang ditimbulkan atas kelalaian "
             "yang dilakukan oleh Sumber Daya Manusia Kesehatan di Rumah Sakit.\n\n"
-            "Pasal 320 — Sediaan Farmasi dan Alat Kesehatan hanya dapat diedarkan setelah memiliki Perizinan Berusaha "
+            "Pasal 320 â€” Sediaan Farmasi dan Alat Kesehatan hanya dapat diedarkan setelah memiliki Perizinan Berusaha "
             "(izin edar) dari Pemerintah Pusat dan memenuhi standar keamanan, khasiat/manfaat, dan mutu."
         ),
     },
@@ -554,12 +554,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.kemkes.go.id/uu-44-2009",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 44 TAHUN 2009 TENTANG RUMAH SAKIT\n\n"
-            "Pasal 29 — Setiap Rumah Sakit mempunyai kewajiban memberikan pelayanan gawat darurat kepada pasien sesuai "
+            "Pasal 29 â€” Setiap Rumah Sakit mempunyai kewajiban memberikan pelayanan gawat darurat kepada pasien sesuai "
             "dengan kemampuan pelayanannya, menyediakan sarana dan pelayanan bagi masyarakat tidak mampu atau miskin, "
             "serta menyelenggarakan rekam medis.\n\n"
-            "Pasal 32 — Setiap pasien mempunyai hak memperoleh layanan yang manusiawi, adil, jujur, dan tanpa diskriminasi, "
+            "Pasal 32 â€” Setiap pasien mempunyai hak memperoleh layanan yang manusiawi, adil, jujur, dan tanpa diskriminasi, "
             "serta memberikan persetujuan atau menolak atas tindakan yang akan dilakukan oleh tenaga kesehatan (informed consent).\n\n"
-            "Pasal 46 — Rumah Sakit bertanggung jawab secara hukum terhadap semua kerugian yang ditimbulkan atas kelalaian "
+            "Pasal 46 â€” Rumah Sakit bertanggung jawab secara hukum terhadap semua kerugian yang ditimbulkan atas kelalaian "
             "yang dilakukan oleh tenaga kesehatan di Rumah Sakit."
         ),
     },
@@ -574,8 +574,8 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.kemkes.go.id/uu-36-2014",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 36 TAHUN 2014 TENTANG TENAGA KESEHATAN\n\n"
-            "Pasal 44 — Setiap Tenaga Kesehatan yang menjalankan praktik wajib memiliki Surat Tanda Registrasi (STR).\n\n"
-            "Pasal 46 — Setiap Tenaga Kesehatan yang menjalankan praktik di bidang pelayanan kesehatan wajib memiliki "
+            "Pasal 44 â€” Setiap Tenaga Kesehatan yang menjalankan praktik wajib memiliki Surat Tanda Registrasi (STR).\n\n"
+            "Pasal 46 â€” Setiap Tenaga Kesehatan yang menjalankan praktik di bidang pelayanan kesehatan wajib memiliki "
             "Surat Izin Praktik (SIP) dan wajib mematuhi Standar Profesi, Standar Pelayanan Profesi, dan Standar Prosedur Operasional."
         ),
     },
@@ -590,11 +590,11 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pom.go.id/uu-18-2012",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 18 TAHUN 2012 TENTANG PANGAN\n\n"
-            "Pasal 86 — Setiap Orang yang memproduksi dan memperdagangkan Pangan wajib memenuhi standar Keamanan Pangan "
+            "Pasal 86 â€” Setiap Orang yang memproduksi dan memperdagangkan Pangan wajib memenuhi standar Keamanan Pangan "
             "dan Mutu Pangan.\n\n"
-            "Pasal 91 — Dalam hal Pangan Olahan yang diproduksi di dalam negeri atau yang diimpor untuk diperdagangkan "
+            "Pasal 91 â€” Dalam hal Pangan Olahan yang diproduksi di dalam negeri atau yang diimpor untuk diperdagangkan "
             "dalam kemasan eceran, Pelaku Usaha Pangan wajib memiliki izin edar.\n\n"
-            "Pasal 97 — Setiap Orang yang memproduksi Pangan di dalam negeri atau mengimpor Pangan untuk diperdagangkan "
+            "Pasal 97 â€” Setiap Orang yang memproduksi Pangan di dalam negeri atau mengimpor Pangan untuk diperdagangkan "
             "wajib mencantumkan label di dalam dan/atau pada Kemasan Pangan dalam bahasa Indonesia secara benar dan tidak menyesatkan."
         ),
     },
@@ -609,7 +609,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.kemkes.go.id/pp-51-2009",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 51 TAHUN 2009 TENTANG PEKERJAAN KEFARMASIAN\n\n"
-            "Pasal 6 — Pengadaan Sediaan Farmasi dilakukan pada fasilitas produksi, fasilitas distribusi atau penyaluran "
+            "Pasal 6 â€” Pengadaan Sediaan Farmasi dilakukan pada fasilitas produksi, fasilitas distribusi atau penyaluran "
             "(Pedagang Besar Farmasi / PBF) dan fasilitas pelayanan sediaan farmasi yang harus menjamin keamanan, mutu, "
             "manfaat dan khasiat Sediaan Farmasi sesuai Cara Pembuatan Obat yang Baik (CPOB) dan Cara Distribusi Obat yang Baik (CDOB)."
         ),
@@ -625,7 +625,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pom.go.id/pp-86-2019",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 86 TAHUN 2019 TENTANG KEAMANAN PANGAN\n\n"
-            "Pasal 4 — Penyelenggaraan Keamanan Pangan dilakukan melalui sanitasi pangan, pengaturan terhadap bahan tambahan "
+            "Pasal 4 â€” Penyelenggaraan Keamanan Pangan dilakukan melalui sanitasi pangan, pengaturan terhadap bahan tambahan "
             "pangan, pengaturan terhadap pangan produk rekayasa genetik, pengaturan terhadap iradiasi pangan, penetapan "
             "standar kemasan pangan, pemberian jaminan keamanan pangan dan mutu pangan, serta jaminan produk halal bagi yang dipersyaratkan."
         ),
@@ -641,7 +641,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.pom.go.id/perbpom-31-2018",
         "content": (
             "PERATURAN BADAN PENGAWAS OBAT DAN MAKANAN NOMOR 31 TAHUN 2018 TENTANG LABEL PANGAN OLAHAN\n\n"
-            "Pasal 5 — Label Pangan Olahan paling sedikit wajib memuat keterangan mengenai:\n"
+            "Pasal 5 â€” Label Pangan Olahan paling sedikit wajib memuat keterangan mengenai:\n"
             "a. nama produk;\n"
             "b. daftar bahan yang digunakan (komposisi);\n"
             "c. berat bersih atau isi bersih;\n"
@@ -664,10 +664,10 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.kemkes.go.id/permenkes-24-2022",
         "content": (
             "PERATURAN MENTERI KESEHATAN REPUBLIK INDONESIA NOMOR 24 TAHUN 2022 TENTANG REKAM MEDIS\n\n"
-            "Pasal 3 — Setiap Fasilitas Pelayanan Kesehatan wajib menyelenggarakan Rekam Medis Elektronik.\n\n"
-            "Pasal 29 — Penyimpanan data Rekam Medis Elektronik di Fasilitas Pelayanan Kesehatan dilakukan paling singkat "
+            "Pasal 3 â€” Setiap Fasilitas Pelayanan Kesehatan wajib menyelenggarakan Rekam Medis Elektronik.\n\n"
+            "Pasal 29 â€” Penyimpanan data Rekam Medis Elektronik di Fasilitas Pelayanan Kesehatan dilakukan paling singkat "
             "25 (dua puluh lima) tahun sejak tanggal kunjungan terakhir Pasien.\n\n"
-            "Pasal 32 — Isi Rekam Medis wajib dijaga kerahasiaannya oleh semua pihak yang terlibat dalam pelayanan kesehatan "
+            "Pasal 32 â€” Isi Rekam Medis wajib dijaga kerahasiaannya oleh semua pihak yang terlibat dalam pelayanan kesehatan "
             "di Fasilitas Pelayanan Kesehatan walaupun Pasien telah meninggal dunia."
         ),
     },
@@ -684,13 +684,13 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/uu-22-2009",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 22 TAHUN 2009 TENTANG LALU LINTAS DAN ANGKUTAN JALAN\n\n"
-            "Pasal 186 — Perusahaan Angkutan Umum wajib mengangkut orang dan/atau barang setelah disepakati perjanjian "
+            "Pasal 186 â€” Perusahaan Angkutan Umum wajib mengangkut orang dan/atau barang setelah disepakati perjanjian "
             "angkutan dan/atau dilakukan pembayaran biaya angkutan oleh Penumpang dan/atau pengirim barang.\n\n"
-            "Pasal 192 — Perusahaan Angkutan Umum bertanggung jawab atas kerugian yang diderita oleh Penumpang yang "
+            "Pasal 192 â€” Perusahaan Angkutan Umum bertanggung jawab atas kerugian yang diderita oleh Penumpang yang "
             "meninggal dunia atau luka-luka serta bertanggung jawab atas kerugian yang diderita oleh pengirim barang "
             "karena barang musnah, hilang, atau rusak akibat penyelenggaraan angkutan, kecuali terbukti disebabkan oleh "
             "kejadian yang tidak dapat dicegah (force majeure) atau kesalahan pengirim sendiri.\n\n"
-            "Pasal 234 — Pengemudi, pemilik Kendaraan Bermotor, dan/atau Perusahaan Angkutan Umum bertanggung jawab atas "
+            "Pasal 234 â€” Pengemudi, pemilik Kendaraan Bermotor, dan/atau Perusahaan Angkutan Umum bertanggung jawab atas "
             "kerugian yang diderita oleh Penumpang dan/atau pemilik barang dan/atau pihak ketiga karena kelalaian Pengemudi."
         ),
     },
@@ -705,12 +705,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/uu-17-2008",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 17 TAHUN 2008 TENTANG PELAYARAN\n\n"
-            "Pasal 8 — Asas Cabotage: Kegiatan angkutan laut dalam negeri dilakukan oleh perusahaan angkutan laut nasional "
+            "Pasal 8 â€” Asas Cabotage: Kegiatan angkutan laut dalam negeri dilakukan oleh perusahaan angkutan laut nasional "
             "dengan menggunakan kapal berbendera Indonesia serta diawaki oleh Awak Kapal berkewarganegaraan Indonesia.\n\n"
-            "Pasal 40 — Perusahaan angkutan di perairan bertanggung jawab terhadap keselamatan dan keamanan penumpang "
+            "Pasal 40 â€” Perusahaan angkutan di perairan bertanggung jawab terhadap keselamatan dan keamanan penumpang "
             "dan/atau barang yang diangkutnya sejak barang diterima hingga diserahkan sesuai perjanjian pengangkutan "
             "(Bill of Lading / Konosemen).\n\n"
-            "Pasal 41 — Perusahaan angkutan di perairan wajib mengasuransikan tanggung jawabnya terhadap penumpang dan muatan."
+            "Pasal 41 â€” Perusahaan angkutan di perairan wajib mengasuransikan tanggung jawabnya terhadap penumpang dan muatan."
         ),
     },
     {
@@ -724,9 +724,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/uu-1-2009",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 1 TAHUN 2009 TENTANG PENERBANGAN\n\n"
-            "Pasal 141 — Pengangkut bertanggung jawab atas kerugian penumpang yang meninggal dunia, cacat tetap, atau "
+            "Pasal 141 â€” Pengangkut bertanggung jawab atas kerugian penumpang yang meninggal dunia, cacat tetap, atau "
             "luka-luka yang diakibatkan kejadian angkutan udara di dalam pesawat dan/atau naik turun pesawat udara.\n\n"
-            "Pasal 145 — Pengangkut bertanggung jawab atas kerugian yang diderita oleh pengirim kargo karena kargo yang "
+            "Pasal 145 â€” Pengangkut bertanggung jawab atas kerugian yang diderita oleh pengirim kargo karena kargo yang "
             "dikirim hilang, musnah, atau rusak yang diakibatkan oleh kegiatan angkutan udara selama kargo berada dalam "
             "pengawasan pengangkut berdasarkan Surat Muatan Udara (Air Waybill)."
         ),
@@ -742,7 +742,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/uu-23-2007",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 23 TAHUN 2007 TENTANG PERKERETAAPIAN\n\n"
-            "Pasal 157 — Penyelenggara Sarana Perkeretaapian bertanggung jawab terhadap pengguna jasa yang mengalami "
+            "Pasal 157 â€” Penyelenggara Sarana Perkeretaapian bertanggung jawab terhadap pengguna jasa yang mengalami "
             "kerugian, luka-luka, atau meninggal dunia yang disebabkan oleh pengoperasian angkutan kereta api serta atas "
             "kerugian barang yang musnah, hilang, atau rusak selama berada dalam pengawasan penyelenggara sarana."
         ),
@@ -758,7 +758,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/pp-31-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 31 TAHUN 2021 TENTANG PENYELENGGARAAN BIDANG PELAYARAN\n\n"
-            "Pasal 5 — Kegiatan usaha angkutan laut dan usaha jasa terkait dengan angkutan di perairan (bongkar muat barang, "
+            "Pasal 5 â€” Kegiatan usaha angkutan laut dan usaha jasa terkait dengan angkutan di perairan (bongkar muat barang, "
             "jasa pengurusan transportasi, angkutan perairan pelabuhan, penyewaan peralatan angkutan laut, tally mandiri, "
             "dan depo peti kemas) wajib memenuhi Perizinan Berusaha dan standar keselamatan pelayaran."
         ),
@@ -774,7 +774,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/pp-32-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 32 TAHUN 2021 TENTANG PENYELENGGARAAN BIDANG PENERBANGAN\n\n"
-            "Pasal 45 — Badan usaha angkutan udara niaga berjadwal dan tidak berjadwal serta agen kargo udara wajib "
+            "Pasal 45 â€” Badan usaha angkutan udara niaga berjadwal dan tidak berjadwal serta agen kargo udara wajib "
             "memenuhi standar keamanan penerbangan, kelaikudaraan pesawat udara, dan tanggung jawab pengangkut."
         ),
     },
@@ -789,7 +789,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/pp-30-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 30 TAHUN 2021 TENTANG PENYELENGGARAAN BIDANG LALU LINTAS DAN ANGKUTAN JALAN\n\n"
-            "Pasal 60 — Perusahaan Angkutan Umum yang menyelenggarakan angkutan barang umum dan angkutan barang khusus "
+            "Pasal 60 â€” Perusahaan Angkutan Umum yang menyelenggarakan angkutan barang umum dan angkutan barang khusus "
             "(termasuk barang berbahaya / B3 dan alat berat) wajib menerapkan Sistem Manajemen Keselamatan Perusahaan Angkutan Umum."
         ),
     },
@@ -804,7 +804,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.dephub.go.id/pm-49-2017",
         "content": (
             "PERATURAN MENTERI PERHUBUNGAN REPUBLIK INDONESIA NOMOR PM 49 TAHUN 2017 TENTANG PENYELENGGARAAN DAN PENGUSAHAAN JASA PENGURUSAN TRANSPORTASI\n\n"
-            "Pasal 2 — Jasa Pengurusan Transportasi (Freight Forwarding) adalah usaha yang ditujukan untuk mewakili "
+            "Pasal 2 â€” Jasa Pengurusan Transportasi (Freight Forwarding) adalah usaha yang ditujukan untuk mewakili "
             "kepentingan pemilik barang untuk mengurus semua kegiatan yang diperlukan bagi terlaksananya pengiriman dan "
             "penerimaan barang melalui transportasi darat, perkeretaapian, laut, dan/atau udara mencakup penerimaan, "
             "penyimpanan, sortasi, pengepakan, penandaan, pengukuran, penimbangan, pengurusan dokumen penyelesaian kepabeanan, "
@@ -824,11 +824,11 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bumn.go.id/uu-19-2003",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 19 TAHUN 2003 TENTANG BADAN USAHA MILIK NEGARA\n\n"
-            "Pasal 1 — Badan Usaha Milik Negara (BUMN) adalah badan usaha yang seluruh atau sebagian besar modalnya "
+            "Pasal 1 â€” Badan Usaha Milik Negara (BUMN) adalah badan usaha yang seluruh atau sebagian besar modalnya "
             "dimiliki oleh negara melalui penyertaan secara langsung yang berasal dari kekayaan negara yang dipisahkan.\n\n"
-            "Pasal 5 — Pengurusan BUMN dilakukan oleh Direksi. Direksi bertanggung jawab penuh atas pengurusan BUMN "
+            "Pasal 5 â€” Pengurusan BUMN dilakukan oleh Direksi. Direksi bertanggung jawab penuh atas pengurusan BUMN "
             "untuk kepentingan dan tujuan BUMN serta mewakili BUMN baik di dalam maupun di luar pengadilan.\n\n"
-            "Pasal 26 — Direksi wajib menerapkan prinsip-prinsip tata kelola perusahaan yang baik (Good Corporate Governance / GCG) "
+            "Pasal 26 â€” Direksi wajib menerapkan prinsip-prinsip tata kelola perusahaan yang baik (Good Corporate Governance / GCG) "
             "yang meliputi transparansi, kemandirian, akuntabilitas, pertanggungjawaban, dan kewajaran."
         ),
     },
@@ -843,12 +843,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.lkpp.go.id/perpres-16-2018",
         "content": (
             "PERATURAN PRESIDEN REPUBLIK INDONESIA NOMOR 16 TAHUN 2018 TENTANG PENGADAAN BARANG/JASA PEMERINTAH\n\n"
-            "Pasal 6 — Pengadaan Barang/Jasa menerapkan prinsip: efisien, efektif, transparan, terbuka, bersaing, adil, dan akuntabel.\n\n"
-            "Pasal 27 — Jenis Kontrak Pengadaan Barang/Jasa terdiri atas Lumsum, Harga Satuan, Gabungan Lumsum dan Harga "
+            "Pasal 6 â€” Pengadaan Barang/Jasa menerapkan prinsip: efisien, efektif, transparan, terbuka, bersaing, adil, dan akuntabel.\n\n"
+            "Pasal 27 â€” Jenis Kontrak Pengadaan Barang/Jasa terdiri atas Lumsum, Harga Satuan, Gabungan Lumsum dan Harga "
             "Satuan, Terima Jadi (Turnkey), dan Kontrak Payung.\n\n"
-            "Pasal 30 — Jaminan dalam Pengadaan Barang/Jasa terdiri atas Jaminan Penawaran, Jaminan Sanggah Banding, "
+            "Pasal 30 â€” Jaminan dalam Pengadaan Barang/Jasa terdiri atas Jaminan Penawaran, Jaminan Sanggah Banding, "
             "Jaminan Pelaksanaan (sebesar 5% dari nilai kontrak), Jaminan Uang Muka, dan Jaminan Pemeliharaan (sebesar 5%).\n\n"
-            "Pasal 66 — Kementerian/Lembaga/Perangkat Daerah wajib menggunakan produk dalam negeri (TKDN) apabila terdapat "
+            "Pasal 66 â€” Kementerian/Lembaga/Perangkat Daerah wajib menggunakan produk dalam negeri (TKDN) apabila terdapat "
             "produk dalam negeri yang memiliki penjumlahan nilai TKDN ditambah nilai Bobot Manfaat Perusahaan (BMP) paling sedikit 40%."
         ),
     },
@@ -863,15 +863,15 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.lkpp.go.id/perpres-12-2021",
         "content": (
             "PERATURAN PRESIDEN REPUBLIK INDONESIA NOMOR 12 TAHUN 2021 TENTANG PERUBAHAN ATAS PERPRES NOMOR 16 TAHUN 2018 TENTANG PENGADAAN BARANG/JASA PEMERINTAH\n\n"
-            "Pasal 38 — Metode pemilihan Penyedia Barang/Pekerjaan Konstruksi/Jasa Lainnya terdiri atas:\n"
+            "Pasal 38 â€” Metode pemilihan Penyedia Barang/Pekerjaan Konstruksi/Jasa Lainnya terdiri atas:\n"
             "a. E-purchasing (Katalog Elektronik / Toko Daring);\n"
             "b. Pengadaan Langsung (sampai dengan Rp200.000.000);\n"
             "c. Penunjukan Langsung;\n"
             "d. Tender Cepat;\n"
             "e. Tender.\n\n"
-            "Pasal 65 — Usaha Kecil diberikan alokasi paling sedikit 40% dari nilai anggaran belanja Barang/Jasa Kementerian/Lembaga/Pemerintah Daerah.\n\n"
-            "Pasal 78 — Dalam hal Penyedia gagal menyelesaikan pekerjaan sampai masa pelaksanaan kontrak berakhir, Pejabat "
-            "Penandatangan Kontrak mengenakan sanksi denda keterlambatan sebesar 1‰ (satu permil) dari nilai kontrak atau "
+            "Pasal 65 â€” Usaha Kecil diberikan alokasi paling sedikit 40% dari nilai anggaran belanja Barang/Jasa Kementerian/Lembaga/Pemerintah Daerah.\n\n"
+            "Pasal 78 â€” Dalam hal Penyedia gagal menyelesaikan pekerjaan sampai masa pelaksanaan kontrak berakhir, Pejabat "
+            "Penandatangan Kontrak mengenakan sanksi denda keterlambatan sebesar 1â€° (satu permil) dari nilai kontrak atau "
             "nilai bagian kontrak untuk setiap hari keterlambatan."
         ),
     },
@@ -886,7 +886,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bumn.go.id/pp-45-2005",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 45 TAHUN 2005 TENTANG PENDIRIAN, PENGURUSAN, PENGAWASAN, DAN PEMBUBARAN BUMN\n\n"
-            "Pasal 45 — Anggota Direksi tidak dapat dipertanggungjawabkan atas kerugian BUMN apabila dapat membuktikan "
+            "Pasal 45 â€” Anggota Direksi tidak dapat dipertanggungjawabkan atas kerugian BUMN apabila dapat membuktikan "
             "bahwa kerugian tersebut bukan karena kesalahan atau kelalaiannya, telah melakukan pengurusan dengan iktikad "
             "baik dan kehati-hatian sesuai Business Judgment Rule, dan tidak mempunyai benturan kepentingan."
         ),
@@ -902,7 +902,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bumn.go.id/pp-23-2022",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 23 TAHUN 2022 TENTANG PERUBAHAN ATAS PP NOMOR 45 TAHUN 2005 TENTANG BUMN\n\n"
-            "Pasal 99A — Direksi dan Dewan Komisaris/Dewan Pengawas BUMN dilarang mengambil keuntungan pribadi baik secara "
+            "Pasal 99A â€” Direksi dan Dewan Komisaris/Dewan Pengawas BUMN dilarang mengambil keuntungan pribadi baik secara "
             "langsung maupun tidak langsung dari kegiatan BUMN selain penghasilan yang sah, dan wajib memastikan kepatuhan "
             "terhadap sistem pengendalian intern dan manajemen risiko."
         ),
@@ -934,9 +934,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bumn.go.id/per-08-mbu-12-2019",
         "content": (
             "PERATURAN MENTERI BUMN NOMOR PER-08/MBU/12/2019 TENTANG PEDOMAN UMUM PELAKSANAAN PENGADAAN BARANG DAN JASA BUMN\n\n"
-            "Pasal 4 — Pengadaan Barang dan Jasa BUMN dilakukan melalui cara: Tender/Seleksi Umum, Tender/Seleksi Terbatas, "
+            "Pasal 4 â€” Pengadaan Barang dan Jasa BUMN dilakukan melalui cara: Tender/Seleksi Umum, Tender/Seleksi Terbatas, "
             "Penunjukan Langsung, Pengadaan Langsung, atau E-Purchasing/Katalog Elektronik BUMN.\n\n"
-            "Pasal 12 — BUMN wajib mengutamakan penggunaan produksi dalam negeri (TKDN) dan sinergi antar-BUMN serta "
+            "Pasal 12 â€” BUMN wajib mengutamakan penggunaan produksi dalam negeri (TKDN) dan sinergi antar-BUMN serta "
             "Anak Perusahaan BUMN sepanjang kualitas, harga, dan tujuannya dapat dipertanggungjawabkan."
         ),
     },
@@ -969,10 +969,10 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bkpm.go.id/uu-25-2007",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 25 TAHUN 2007 TENTANG PENANAMAN MODAL\n\n"
-            "Pasal 5 — Penanaman modal dalam negeri dapat dilakukan dalam bentuk badan usaha yang berbentuk badan hukum, "
+            "Pasal 5 â€” Penanaman modal dalam negeri dapat dilakukan dalam bentuk badan usaha yang berbentuk badan hukum, "
             "tidak berbadan hukum atau usaha perseorangan. Penanaman modal asing (PMA) wajib dalam bentuk Perseroan Terbatas "
             "berdasarkan hukum Indonesia dan berkedudukan di dalam wilayah negara Republik Indonesia.\n\n"
-            "Pasal 32 — Penyelesaian sengketa di bidang penanaman modal antara Pemerintah dengan penanam modal asing "
+            "Pasal 32 â€” Penyelesaian sengketa di bidang penanaman modal antara Pemerintah dengan penanam modal asing "
             "diselesaikan melalui arbitrase internasional yang harus disepakati oleh para pihak."
         ),
     },
@@ -1003,7 +1003,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bkpm.go.id/pp-5-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 5 TAHUN 2021 TENTANG PENYELENGGARAAN PERIZINAN BERUSAHA BERBASIS RISIKO (OSS-RBA)\n\n"
-            "Pasal 12 — Perizinan Berusaha untuk kegiatan usaha tingkat Risiko rendah berupa Nomor Induk Berusaha (NIB), "
+            "Pasal 12 â€” Perizinan Berusaha untuk kegiatan usaha tingkat Risiko rendah berupa Nomor Induk Berusaha (NIB), "
             "tingkat Risiko menengah rendah dan menengah tinggi berupa NIB dan Sertifikat Standar, serta tingkat Risiko tinggi "
             "berupa NIB dan Izin yang diterbitkan melalui sistem Online Single Submission (OSS)."
         ),
@@ -1019,7 +1019,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bkpm.go.id/pp-8-2021",
         "content": (
             "PERATURAN PEMERINTAH REPUBLIK INDONESIA NOMOR 8 TAHUN 2021 TENTANG MODAL DASAR PERSEROAN\n\n"
-            "Pasal 3 — Besaran modal dasar Perseroan Terbatas ditentukan berdasarkan keputusan pendiri Perseroan dan "
+            "Pasal 3 â€” Besaran modal dasar Perseroan Terbatas ditentukan berdasarkan keputusan pendiri Perseroan dan "
             "paling sedikit 25% dari modal dasar harus ditempatkan dan disetor penuh dengan bukti penyetoran yang sah."
         ),
     },
@@ -1034,7 +1034,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.bkpm.go.id/perbkpm-4-2021",
         "content": (
             "PERATURAN BADAN KOORDINASI PENANAMAN MODAL NOMOR 4 TAHUN 2021 TENTANG PEDOMAN DAN TATA CARA PELAYANAN PERIZINAN BERUSAHA BERBASIS RISIKO\n\n"
-            "Pasal 12 — Pelaku Usaha Penanaman Modal Asing (PMA) dikategorikan sebagai usaha besar dan wajib memenuhi "
+            "Pasal 12 â€” Pelaku Usaha Penanaman Modal Asing (PMA) dikategorikan sebagai usaha besar dan wajib memenuhi "
             "ketentuan nilai investasi lebih besar dari Rp10.000.000.000,00 (sepuluh miliar rupiah) di luar tanah dan bangunan "
             "per bidang usaha KBLI 5 digit serta modal ditempatkan/disetor paling sedikit Rp10.000.000.000,00."
         ),
@@ -1052,7 +1052,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.komdigi.go.id/uu-1-2024",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 1 TAHUN 2024 TENTANG PERUBAHAN KEDUA ATAS UNDANG-UNDANG NOMOR 11 TAHUN 2008 TENTANG INFORMASI DAN TRANSAKSI ELEKTRONIK\n\n"
-            "Pasal 13A — Penyelenggara Sertifikasi Elektronik (PSrE) wajib memastikan keamanan dan keandalan Tanda Tangan "
+            "Pasal 13A â€” Penyelenggara Sertifikasi Elektronik (PSrE) wajib memastikan keamanan dan keandalan Tanda Tangan "
             "Elektronik tersertifikasi. Dalam hal melakukan kontrak elektronik internasional yang menggunakan klausul baku, "
             "jika penyelenggara sistem elektronik menyasar pengguna di Indonesia maka hukum yang berlaku adalah hukum Indonesia."
         ),
@@ -1068,9 +1068,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.komdigi.go.id/uu-36-1999",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 36 TAHUN 1999 TENTANG TELEKOMUNIKASI\n\n"
-            "Pasal 7 — Penyelenggaraan telekomunikasi meliputi penyelenggaraan jaringan telekomunikasi, penyelenggaraan "
+            "Pasal 7 â€” Penyelenggaraan telekomunikasi meliputi penyelenggaraan jaringan telekomunikasi, penyelenggaraan "
             "jasa telekomunikasi, dan penyelenggaraan telekomunikasi khusus.\n\n"
-            "Pasal 22 — Setiap penyelenggara jaringan telekomunikasi dan/atau penyelenggara jasa telekomunikasi wajib "
+            "Pasal 22 â€” Setiap penyelenggara jaringan telekomunikasi dan/atau penyelenggara jasa telekomunikasi wajib "
             "merahasiakan informasi yang dikirim dan/atau diterima oleh pelanggan jasa telekomunikasi melalui jaringan "
             "telekomunikasi dan/atau jasa telekomunikasi yang diselenggarakannya."
         ),
@@ -1086,9 +1086,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.komdigi.go.id/permenkominfo-5-2020",
         "content": (
             "PERATURAN MENTERI KOMUNIKASI DAN INFORMATIKA NOMOR 5 TAHUN 2020 TENTANG PENYELENGGARA SISTEM ELEKTRONIK LINGKUP PRIVAT\n\n"
-            "Pasal 2 — Setiap Penyelenggara Sistem Elektronik (PSE) Lingkup Privat baik domestik maupun asing yang layanannya "
+            "Pasal 2 â€” Setiap Penyelenggara Sistem Elektronik (PSE) Lingkup Privat baik domestik maupun asing yang layanannya "
             "digunakan di wilayah Indonesia wajib melakukan pendaftaran PSE sebelum Sistem Elektronik mulai digunakan oleh Pengguna.\n\n"
-            "Pasal 9 — PSE Lingkup Privat bertanggung jawab atas penyelenggaraan Sistem Elektronik dan pengelolaan Informasi "
+            "Pasal 9 â€” PSE Lingkup Privat bertanggung jawab atas penyelenggaraan Sistem Elektronik dan pengelolaan Informasi "
             "Elektronik dan/atau Dokumen Elektronik di dalam Sistem Elektronik secara andal, aman, dan bertanggung jawab."
         ),
     },
@@ -1103,7 +1103,7 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.komdigi.go.id/permenkominfo-20-2016",
         "content": (
             "PERATURAN MENTERI KOMUNIKASI DAN INFORMATIKA NOMOR 20 TAHUN 2016 TENTANG PERLINDUNGAN DATA PRIBADI DALAM SISTEM ELEKTRONIK\n\n"
-            "Pasal 28 — Dalam hal terjadi kegagalan perlindungan rahasia Data Pribadi dalam Sistem Elektronik yang dikelolanya, "
+            "Pasal 28 â€” Dalam hal terjadi kegagalan perlindungan rahasia Data Pribadi dalam Sistem Elektronik yang dikelolanya, "
             "Penyelenggara Sistem Elektronik wajib memberitahukan secara tertulis kepada Pemilik Data Pribadi paling lambat 14 hari."
         ),
     },
@@ -1136,12 +1136,12 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.mahkamahagung.go.id/uu-30-1999",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 30 TAHUN 1999 TENTANG ARBITRASE DAN ALTERNATIF PENYELESAIAN SENGKETA\n\n"
-            "Pasal 3 — Pengadilan Negeri tidak berwenang untuk mengadili sengketa para pihak yang telah terikat dalam "
+            "Pasal 3 â€” Pengadilan Negeri tidak berwenang untuk mengadili sengketa para pihak yang telah terikat dalam "
             "perjanjian arbitrase (klausul arbitrase BANI/SIAC/ICC).\n\n"
-            "Pasal 59 — Dalam waktu paling lama 30 (tiga puluh) hari terhitung sejak tanggal putusan diucapkan, lembar "
+            "Pasal 59 â€” Dalam waktu paling lama 30 (tiga puluh) hari terhitung sejak tanggal putusan diucapkan, lembar "
             "asli atau salinan otentik putusan arbitrase diserahkan dan didaftarkan oleh arbiter atau kuasanya kepada "
             "Panitera Pengadilan Negeri.\n\n"
-            "Pasal 60 — Putusan arbitrase bersifat final dan mempunyai kekuatan hukum tetap dan mengikat para pihak."
+            "Pasal 60 â€” Putusan arbitrase bersifat final dan mempunyai kekuatan hukum tetap dan mengikat para pihak."
         ),
     },
     {
@@ -1155,10 +1155,10 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.mahkamahagung.go.id/uu-37-2004",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 37 TAHUN 2004 TENTANG KEPAILITAN DAN PENUNDAAN KEWAJIBAN PEMBAYARAN UTANG\n\n"
-            "Pasal 2 — Debitor yang mempunyai dua atau lebih Kreditor dan tidak membayar lunas sedikitnya satu utang yang "
+            "Pasal 2 â€” Debitor yang mempunyai dua atau lebih Kreditor dan tidak membayar lunas sedikitnya satu utang yang "
             "telah jatuh waktu dan dapat ditagih, dinyatakan pailit dengan putusan Pengadilan Niaga, baik atas permohonannya "
             "sendiri maupun atas permohonan satu atau lebih kreditornya.\n\n"
-            "Pasal 36 — Dalam hal pada saat putusan pernyataan pailit diucapkan terdapat perjanjian timbal balik yang belum "
+            "Pasal 36 â€” Dalam hal pada saat putusan pernyataan pailit diucapkan terdapat perjanjian timbal balik yang belum "
             "atau baru sebagian dipenuhi, pihak yang mengadakan perjanjian dengan Debitor dapat meminta kepada Kurator "
             "untuk memberikan kepastian tentang kelanjutan pelaksanaan perjanjian tersebut."
         ),
@@ -1174,9 +1174,9 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.mahkamahagung.go.id/uu-20-2001",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 20 TAHUN 2001 TENTANG PEMBERANTASAN TINDAK PIDANA KORUPSI\n\n"
-            "Pasal 12B — Setiap gratifikasi kepada pegawai negeri atau penyelenggara negara dianggap pemberian suap, "
+            "Pasal 12B â€” Setiap gratifikasi kepada pegawai negeri atau penyelenggara negara dianggap pemberian suap, "
             "apabila berhubungan dengan jabatannya dan yang berlawanan dengan kewajiban atau tugasnya.\n\n"
-            "Pasal 20 — Dalam hal tindak pidana korupsi dilakukan oleh atau atas nama suatu korporasi, maka tuntutan dan "
+            "Pasal 20 â€” Dalam hal tindak pidana korupsi dilakukan oleh atau atas nama suatu korporasi, maka tuntutan dan "
             "penjatuhan pidana dapat dilakukan terhadap korporasi dan/atau pengurusnya."
         ),
     },
@@ -1191,8 +1191,8 @@ MULTI_CATEGORY_REGULATIONS: list[dict] = [
         "detail_url": "https://jdih.mahkamahagung.go.id/uu-1-2023",
         "content": (
             "UNDANG-UNDANG REPUBLIK INDONESIA NOMOR 1 TAHUN 2023 TENTANG KITAB UNDANG-UNDANG HUKUM PIDANA\n\n"
-            "Pasal 45 — Korporasi merupakan subjek Tindak Pidana.\n\n"
-            "Pasal 46 — Tindak Pidana oleh Korporasi merupakan Tindak Pidana yang dilakukan oleh pengurus yang mempunyai "
+            "Pasal 45 â€” Korporasi merupakan subjek Tindak Pidana.\n\n"
+            "Pasal 46 â€” Tindak Pidana oleh Korporasi merupakan Tindak Pidana yang dilakukan oleh pengurus yang mempunyai "
             "kedudukan fungsional dalam struktur organisasi Korporasi atau orang yang berdasarkan hubungan kerja maupun "
             "hubungan lain bertindak untuk dan atas nama Korporasi atau demi kepentingan Korporasi dalam lingkup usaha "
             "atau kegiatan Korporasi tersebut."
@@ -1461,7 +1461,7 @@ def seed_all_missing_categories() -> dict:
                             "  id, doc_id, text, window_context, domain, jenis, judul, nomor, "
                             "  sektor, status, filename, doc_category, visibility, user_id, "
                             "  embedding, sparse_legacy, category_code, is_active_law"
-                            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'Berlaku', %s, 'regulations', 'public', NULL, %s::vector, FALSE, %s, TRUE) "
+                            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'Berlaku', %s, 'regulations', 'public', NULL, %s::halfvec, FALSE, %s, TRUE) "
                             "ON CONFLICT (id) DO UPDATE SET "
                             "  category_code = EXCLUDED.category_code, "
                             "  is_active_law = TRUE",

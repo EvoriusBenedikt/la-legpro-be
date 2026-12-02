@@ -995,7 +995,13 @@ def detect_missing_clauses(
 
     assessments_by_key: dict[str, dict[str, Any]] = {}
     try:
-        raw = call_llm([{"role": "user", "content": prompt}], temperature=0.1, timeout=75)
+        raw = call_llm(
+            [{"role": "user", "content": prompt}],
+            temperature=0.1,
+            timeout=20,
+            max_attempts=2,
+            thinking=False,
+        )
         parsed = extract_json(raw)
         items = parsed.get("assessments") if isinstance(parsed, dict) else None
         if isinstance(items, list):

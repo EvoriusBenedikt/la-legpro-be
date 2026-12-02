@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, BackgroundTasks
 import json
 from pydantic import BaseModel
 import auth
-from services import pg_service, rate_limit
+from services import pg_service, rate_limit, rbac_policy, prompt_guard
 from services.llm_client import call_llm
 
 router = APIRouter(prefix="/api/knowledge-graph", tags=["kg"])
@@ -18,8 +18,8 @@ async def get_knowledge_graph(
 ):
     """Returns all KG nodes and edges for the graph visualizer."""
     # doc_status: the legal-effect status of the node's own regulation. Only
-    # 'regulasi' nodes carry a doc_id — kg_service upserts each document's
-    # self-node with doc_id = regulations.id while entitas/topik stay NULL —
+    # 'regulasi' nodes carry a doc_id â€” kg_service upserts each document's
+    # self-node with doc_id = regulations.id while entitas/topik stay NULL â€”
     # so this LEFT JOIN can never misattribute another document's status
     # (v5 status rings; same id::text cast as the rebuild query below).
     # The LIMIT lives INSIDE the subquery on purpose: with the join written
@@ -47,17 +47,26 @@ async def get_knowledge_graph(
 
     nodes = pg_service.query(node_query, tuple(params))
 
+    # Case 20: Filter out classified regulation nodes not accessible to current_user
+    reg_doc_ids = [n["doc_id"] for n in nodes if n.get("doc_id")]
+    allowed_doc_ids = rbac_policy.filter_regulation_ids(current_user, reg_doc_ids, touch=False) if reg_doc_ids else set()
+    nodes = [n for n in nodes if not n.get("doc_id") or str(n["doc_id"]) in allowed_doc_ids]
+
     node_ids = {n["id"] for n in nodes}
 
-    # Only return edges where both endpoints are in the node set
+    # Only return edges where both endpoints are in the node set and doc_id is authorized
     all_edges = pg_service.query(
         "SELECT id, source_id, target_id, relation, doc_id FROM kg_edges LIMIT 2000")
-    edges = [e for e in all_edges if e["source_id"] in node_ids and e["target_id"] in node_ids]
+    edge_doc_ids = [e["doc_id"] for e in all_edges if e.get("doc_id")]
+    allowed_edge_docs = rbac_policy.filter_regulation_ids(current_user, edge_doc_ids, touch=False) if edge_doc_ids else set()
+    edges = [
+        e for e in all_edges
+        if e["source_id"] in node_ids
+        and e["target_id"] in node_ids
+        and (not e.get("doc_id") or str(e["doc_id"]) in allowed_edge_docs)
+    ]
 
-    total_nodes = pg_service.query_one("SELECT COUNT(*) AS n FROM kg_nodes")["n"]
-    total_edges = pg_service.query_one("SELECT COUNT(*) AS n FROM kg_edges")["n"]
-
-    return {"nodes": nodes, "edges": edges, "total_nodes": total_nodes, "total_edges": total_edges}
+    return {"nodes": nodes, "edges": edges, "total_nodes": len(nodes), "total_edges": len(edges)}
 
 @router.get("/export")
 async def export_knowledge_graph(
@@ -74,6 +83,18 @@ async def export_knowledge_graph(
     documents = pg_service.query(
         "SELECT id, domain, jenis, nomor, judul, status, sektor, detail_url, "
         "download_url, local_path, klasifikasi FROM regulations")
+
+    # Case 20: RBAC filter exported documents, nodes, and edges
+    documents = [d for d in documents if rbac_policy.can_access_regulation(current_user, d, touch=False)]
+    allowed_doc_ids = {str(d["id"]) for d in documents}
+    nodes = [n for n in nodes if not n.get("doc_id") or str(n["doc_id"]) in allowed_doc_ids]
+    node_ids = {n["id"] for n in nodes}
+    edges = [
+        e for e in edges
+        if e["source_id"] in node_ids
+        and e["target_id"] in node_ids
+        and (not e.get("doc_id") or str(e["doc_id"]) in allowed_doc_ids)
+    ]
 
     if format.lower() == "csv":
         zip_buffer = io.BytesIO()
@@ -152,7 +173,7 @@ def _rebuild_kg_batch():
             chunk_rows = pg_service.query(
                 "SELECT text FROM chunks "
                 "WHERE doc_id = %s AND embedding IS NOT NULL "
-                "ORDER BY embedding <=> %s::vector LIMIT 5",
+                "ORDER BY embedding <=> %s::halfvec LIMIT 5",
                 (str(doc["id"]), q_vec))
             documents_list = [r["text"] for r in chunk_rows]
             if not documents_list:
@@ -204,27 +225,60 @@ async def analyze_kg_scenario(
     """
     Uses LLM to dynamically select which node IDs are relevant to the requested scenario.
     """
-    # Fetch all node IDs and labels
-    nodes = pg_service.query("SELECT id, label FROM kg_nodes")
+    # Fetch node IDs and labels, RBAC-filtered (Case 20)
+    raw_nodes = pg_service.query("SELECT id, label, doc_id FROM kg_nodes")
+    reg_doc_ids = [n["doc_id"] for n in raw_nodes if n.get("doc_id")]
+    allowed_doc_ids = rbac_policy.filter_regulation_ids(current_user, reg_doc_ids, touch=False) if reg_doc_ids else set()
+    nodes = [n for n in raw_nodes if not n.get("doc_id") or str(n["doc_id"]) in allowed_doc_ids]
 
-    # We only send a subset of data to avoid exceeding context if it's too large,
-    # but 1400 nodes is about ~50k chars which is perfectly fine for modern LLMs.
+    inj_hits = prompt_guard.detect_injection(req.scenario)
+    if inj_hits:
+        prompt_guard.audit_injection_attempt(current_user.get("id"), inj_hits, "kg:analyze-scenario")
+
     nodes_str = "\n".join([f"ID: {n['id']} | Label: {n['label']}" for n in nodes])
-    
+    wrapped_nodes = prompt_guard.wrap_untrusted_data(nodes_str, "knowledge_graph_nodes")
+
     messages = [
-        {"role": "system", "content": "You are an expert legal knowledge graph analyst. Your job is to return a JSON array of Node IDs that are highly relevant to the user's requested scenario. Be strict and only return nodes directly involved with the scenario."},
-        {"role": "user", "content": f"Here is the list of all nodes in our knowledge graph:\n\n{nodes_str}\n\nScenario: {req.scenario}\n\nReturn ONLY a JSON array of strings containing the exact IDs of the nodes that are highly relevant to this scenario. Example: [\"node1\", \"node2\"]. Return nothing else."}
+        {
+            "role": "system",
+            "content": (
+                prompt_guard.ANTI_INJECTION_DIRECTIVE
+                + "\n\nYou are an expert legal knowledge graph analyst. Your job is to return a JSON array of Node IDs "
+                "that are highly relevant to the user's requested scenario. Be strict and only return nodes directly involved with the scenario."
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"Here is the list of authorized nodes in our knowledge graph:\n\n{wrapped_nodes}\n\n"
+                f"Scenario: {req.scenario}\n\n"
+                "Return ONLY a JSON array of strings containing the exact IDs of the nodes that are highly relevant to this scenario. "
+                "Example: [\"node1\", \"node2\"]. Return nothing else."
+            ),
+        },
     ]
     
     try:
-        raw_response = call_llm(messages, temperature=0.1, timeout=90)
+        from services.llm_client import track_llm_usage
+        from services.qa_audit_service import record_qa_audit
+        with track_llm_usage() as llm_usage:
+            raw_response = call_llm(messages, temperature=0.1, timeout=90)
         
         # Parse out JSON block
         import re
         match = re.search(r'\[.*?\]', raw_response, re.DOTALL)
         if match:
             node_ids = json.loads(match.group(0))
-            return {"status": "success", "matchedNodeIds": node_ids}
+            audit_id = record_qa_audit(
+                user=current_user,
+                flow_type="kg_analyze_scenario",
+                question_text=req.scenario,
+                answer_text=json.dumps({"matchedNodeIds": node_ids}, ensure_ascii=False),
+                model_name=llm_usage.get("model_name"),
+                tokens_used=llm_usage.get("tokens_used") or None,
+                latency_ms=llm_usage.get("latency_ms") or None,
+            )
+            return {"status": "success", "matchedNodeIds": node_ids, "audit_id": audit_id}
         else:
             return {"status": "error", "matchedNodeIds": []}
     except Exception as e:

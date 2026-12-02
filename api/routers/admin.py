@@ -549,3 +549,241 @@ async def admin_audit_export(
     return Response(content=json.dumps(rows, ensure_ascii=False, indent=2),
                     media_type="application/json; charset=utf-8",
                     headers={"Content-Disposition": disposition})
+
+
+QA_EXPORT_COLUMNS = [
+    "id", "created_at", "user_id", "username", "flow_type",
+    "primary_topic", "secondary_topics", "topic_source",
+    "session_id", "chat_message_id", "workspace_id", "report_id", "doc_id",
+    "question_text", "answer_text", "sources_json",
+    "model_name", "tokens_used", "latency_ms", "feedback", "feedback_note", "feedback_at",
+]
+
+
+@router.get("/qa-audit-logs")
+async def admin_qa_audit_logs(
+    search: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
+    flow_type: Optional[str] = Query(None),
+    topic: Optional[str] = Query(None),
+    feedback: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """Admin-only paginated Q&A + user feedback audit log."""
+    from services.qa_audit_service import query_qa_audit_logs
+    return query_qa_audit_logs(
+        page=page,
+        page_size=page_size,
+        search=search,
+        user_filter=user,
+        flow_type=flow_type,
+        topic=topic,
+        feedback=feedback,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+
+@router.get("/qa-audit-logs/export")
+async def admin_qa_audit_export(
+    fmt: str = Query("csv", alias="format"),
+    search: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
+    flow_type: Optional[str] = Query(None),
+    topic: Optional[str] = Query(None),
+    feedback: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """Admin-only CSV/JSON export of filtered Q&A + feedback audit rows."""
+    if fmt not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="format must be csv or json")
+    from services.qa_audit_service import export_qa_audit_logs
+    rows = export_qa_audit_logs(
+        search=search,
+        user_filter=user,
+        flow_type=flow_type,
+        topic=topic,
+        feedback=feedback,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    disposition = f'attachment; filename="qa-audit-logs-{stamp}.{fmt}"'
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(QA_EXPORT_COLUMNS)
+        for r in rows:
+            out_row = []
+            for c in QA_EXPORT_COLUMNS:
+                val = r.get(c)
+                if val is None:
+                    out_row.append("")
+                elif isinstance(val, (dict, list)):
+                    out_row.append(json.dumps(val, ensure_ascii=False))
+                else:
+                    out_row.append(val)
+            writer.writerow(out_row)
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": disposition},
+        )
+    return Response(
+        content=json.dumps(rows, ensure_ascii=False, indent=2, default=str),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": disposition},
+    )
+
+
+@router.get("/qa-analytics")
+async def admin_qa_analytics(
+    period: str = Query("30d"),
+    min_rated: int = Query(3, ge=1, le=50),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """Admin-only Q&A analytics: most asked by topic, trend per period, and topic satisfaction."""
+    if period not in ("7d", "30d", "90d"):
+        raise HTTPException(status_code=400, detail="period must be 7d, 30d, or 90d")
+    from services.qa_audit_service import get_qa_analytics
+    return get_qa_analytics(period=period, min_rated=min_rated)
+
+
+# ── Case 22: Unified Traceability Bundle & Export ─────────────────────────────
+
+def _require_audit_or_sec(current_user: dict = Depends(auth.get_current_user)) -> dict:
+    role = (current_user.get("role") or "").strip().lower()
+    if role not in ("admin", "sekretaris perusahaan", "dewa"):
+        raise HTTPException(status_code=403, detail="Hanya Admin atau Sekretaris Perusahaan yang dapat mengakses jejak audit.")
+    return current_user
+
+
+def _build_traceability_bundle(report_id: str) -> dict:
+    qa_turns = pg_service.query(
+        "SELECT id, created_at, user_id, username_snapshot, flow_type, "
+        "question_text, answer_text, sources_json, model_name, tokens_used, latency_ms, feedback "
+        "FROM ai_qa_audit_logs WHERE report_id = %s ORDER BY created_at ASC, id ASC",
+        (report_id,),
+    )
+    draft_versions = pg_service.query(
+        "SELECT id, version_number, title, author_name, created_at "
+        "FROM document_editor_versions WHERE report_id = %s ORDER BY version_number ASC",
+        (report_id,),
+    )
+    comments = pg_service.query(
+        "SELECT id, author_name, selected_text, comment_text, resolved, created_at, updated_at "
+        "FROM document_editor_comments WHERE report_id = %s ORDER BY created_at ASC",
+        (report_id,),
+    )
+    audit_events = pg_service.query(
+        "SELECT id, timestamp, user_id, action_type, resource_id, details "
+        "FROM audit_logs WHERE resource_id = %s ORDER BY timestamp ASC, id ASC",
+        (report_id,),
+    )
+    return {
+        "report_id": report_id,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "qa_turns": qa_turns,
+        "draft_versions": draft_versions,
+        "comments": comments,
+        "audit_events": audit_events,
+    }
+
+
+@router.get("/traceability/{report_id}")
+async def get_traceability_bundle(
+    report_id: str,
+    current_user: dict = Depends(_require_audit_or_sec),
+):
+    """Unified audit & traceability bundle for a workspace/report (Case 22)."""
+    return _build_traceability_bundle(report_id)
+
+
+@router.get("/traceability/{report_id}/export")
+async def export_traceability_bundle(
+    report_id: str,
+    format: str = Query("json"),
+    current_user: dict = Depends(_require_audit_or_sec),
+):
+    """Export unified traceability timeline as JSON or CSV (Case 22)."""
+    fmt = format.lower()
+    if fmt not in ("json", "csv"):
+        raise HTTPException(status_code=400, detail="format must be json or csv")
+    bundle = _build_traceability_bundle(report_id)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    disposition = f'attachment; filename="traceability-{report_id}-{stamp}.{fmt}"'
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["category", "timestamp", "actor", "summary", "sources_or_details"])
+        for q in bundle["qa_turns"]:
+            writer.writerow([
+                "qa_turn",
+                q.get("created_at"),
+                q.get("username_snapshot") or q.get("user_id"),
+                (q.get("question_text") or "")[:200],
+                json.dumps(q.get("sources_json"), ensure_ascii=False, default=str) if q.get("sources_json") else "",
+            ])
+        for v in bundle["draft_versions"]:
+            writer.writerow([
+                "draft_version",
+                v.get("created_at"),
+                v.get("author_name"),
+                f"v{v.get('version_number')}: {v.get('title')}",
+                v.get("id"),
+            ])
+        for c in bundle["comments"]:
+            writer.writerow([
+                "review_comment",
+                c.get("created_at"),
+                c.get("author_name"),
+                (c.get("comment_text") or "")[:200],
+                f"resolved={c.get('resolved')}",
+            ])
+        for ev in bundle["audit_events"]:
+            writer.writerow([
+                "audit_event",
+                ev.get("timestamp"),
+                ev.get("user_id"),
+                ev.get("action_type"),
+                ev.get("details") or "",
+            ])
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": disposition},
+        )
+    return Response(
+        content=json.dumps(bundle, ensure_ascii=False, indent=2, default=str),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": disposition},
+    )
+
+
+# ── Case 24: Data Retention & Security Posture ────────────────────────────────
+
+@router.post("/retention/run")
+async def trigger_retention_sweep(
+    current_user: dict = Depends(_require_audit_or_sec),
+):
+    """Run configurable data retention sweep (Case 24)."""
+    from services.retention_service import run_retention_sweep
+    return run_retention_sweep(actor_user_id=str(current_user.get("id") or "admin"))
+
+
+@router.get("/security-posture")
+async def admin_security_posture(
+    current_user: dict = Depends(auth.get_current_user),
+):
+    """Return non-secret security & deployment compliance posture flags (Case 24)."""
+    role = (current_user.get("role") or "").strip().lower()
+    if role not in ("admin", "insinyur ti", "sekretaris perusahaan", "dewa"):
+        raise HTTPException(status_code=403, detail="Akses ditolak.")
+    from services.retention_service import get_security_posture
+    return get_security_posture()
