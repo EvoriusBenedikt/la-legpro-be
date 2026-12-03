@@ -159,12 +159,33 @@ def _pass_a_reuse(parsed_results: dict[str, Any]) -> tuple[list[ClauseMatrixRow]
     missing_items: list[MissingClauseItem] = []
     for mc in parsed_results.get("missing_clauses") or []:
         if isinstance(mc, dict):
+            if mc.get("dismissed"):
+                continue
             missing_items.append(
                 MissingClauseItem(
-                    clause_name=str(mc.get("clause_name") or mc.get("name") or mc.get("klausul") or "Mandatory Clause").strip(),
-                    importance=str(mc.get("importance") or mc.get("severity") or "Medium").strip(),
-                    reason=str(mc.get("reason") or mc.get("alasan") or "").strip(),
-                    suggested_text=str(mc.get("suggested_text") or mc.get("rekomendasi") or "").strip(),
+                    clause_name=str(
+                        mc.get("clause_title_id")
+                        or mc.get("clause_title")
+                        or mc.get("clause_name")
+                        or mc.get("name")
+                        or mc.get("klausul")
+                        or "Mandatory Clause"
+                    ).strip(),
+                    importance=str(mc.get("severity") or mc.get("importance") or "Medium").strip(),
+                    reason=str(
+                        mc.get("risk_explanation_id")
+                        or mc.get("risk_explanation")
+                        or mc.get("reason")
+                        or mc.get("alasan")
+                        or ""
+                    ).strip(),
+                    suggested_text=str(
+                        mc.get("recommendation_id")
+                        or mc.get("recommendation")
+                        or mc.get("suggested_text")
+                        or mc.get("rekomendasi")
+                        or ""
+                    ).strip(),
                 )
             )
         elif isinstance(mc, str) and mc.strip():

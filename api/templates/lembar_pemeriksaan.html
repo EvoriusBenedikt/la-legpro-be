@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <title>Lembar Pemeriksaan — {{ payload.perihal }}</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 18mm 10mm 12mm 14mm;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: "Trebuchet MS", "Noto Sans", Arial, sans-serif;
+      font-size: 9.5pt;
+      line-height: 1.38;
+      color: #111827;
+      margin: 0;
+      padding: 0;
+    }
+    h1.lp-title {
+      text-align: center;
+      font-size: 13pt;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      margin: 0 0 10px 0;
+      text-transform: uppercase;
+    }
+    table.lp-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      margin-bottom: 10px;
+    }
+    table.lp-table th,
+    table.lp-table td {
+      border: 1px solid #1f2937;
+      padding: 4px 6px;
+      vertical-align: top;
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+    }
+    table.lp-table th {
+      font-weight: 700;
+      text-align: center;
+      background-color: #f3f4f6;
+    }
+    .lp-label {
+      font-weight: 700;
+      background-color: #f9fafb;
+    }
+    .lp-center {
+      text-align: center;
+      vertical-align: middle !important;
+    }
+    .lp-blank-row td {
+      height: 18px;
+    }
+    .lp-intro {
+      margin: 10px 0 6px 0;
+      font-size: 9.5pt;
+    }
+    table.lp-notes tbody tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    table.lp-notes tbody td {
+      min-height: 32px;
+      white-space: pre-line;
+    }
+    .lp-signoff {
+      break-inside: avoid;
+      page-break-inside: avoid;
+      margin-top: 10px;
+    }
+    .lp-signoff-box td {
+      height: 46px;
+    }
+  </style>
+</head>
+<body>
+  <h1 class="lp-title">LEMBAR PEMERIKSAAN</h1>
+
+  <!-- Table 1: Persetujuan, Mengetahui & Metadata Kontrak -->
+  <table class="lp-table">
+    <colgroup>
+      <col style="width: 15%" />
+      <col style="width: 35%" />
+      <col style="width: 27%" />
+      <col style="width: 23%" />
+    </colgroup>
+    <tbody>
+      <tr>
+        <td class="lp-label lp-center" rowspan="5">Persetujuan</td>
+        <th scope="col">Kepada</th>
+        <th scope="col">Tanggal</th>
+        <th scope="col">Paraf</th>
+      </tr>
+      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
+      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
+      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
+      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
+      <tr class="lp-blank-row">
+        <td class="lp-label">Mengetahui</td>
+        <td></td>
+        <td></td>
+        <td></td>
+      </tr>
+      <tr>
+        <td class="lp-label">Perihal</td>
+        <td colspan="3">{{ payload.perihal }}</td>
+      </tr>
+      <tr>
+        <td class="lp-label">Para Pihak</td>
+        <td colspan="3">{{ payload.para_pihak }}</td>
+      </tr>
+      <tr>
+        <td class="lp-label">Nomor</td>
+        <td colspan="3">{{ payload.nomor }}</td>
+      </tr>
+      <tr>
+        <td class="lp-label">Tanggal</td>
+        <td colspan="3">{{ payload.tanggal }}</td>
+      </tr>
+      <tr>
+        <td class="lp-label">Pemohon</td>
+        <td colspan="3">{{ payload.pemohon }}</td>
+      </tr>
+      <tr>
+        <td class="lp-label">Keterangan</td>
+        <td colspan="3">{{ payload.keterangan }}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <p class="lp-intro">
+    Berikut catatan Legal yang harus mendapatkan konfirmasi dan diperhatikan oleh user LINTASARTA yaitu sebagai berikut:
+  </p>
+
+  <!-- Table 2: Summary Perjanjian & Catatan Legal -->
+  <table class="lp-table lp-notes">
+    <colgroup>
+      <col style="width: 48%" />
+      <col style="width: 28%" />
+      <col style="width: 15%" />
+      <col style="width: 9%" />
+    </colgroup>
+    <thead>
+      <tr>
+        <th scope="col">Summary Perjanjian</th>
+        <th scope="col">Catatan Legal</th>
+        <th scope="col">Keterangan User</th>
+        <th scope="col">Paraf</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if payload.rows %}
+        {% for row in payload.rows %}
+          <tr>
+            <td>{{ row.summary_perjanjian }}</td>
+            <td>{{ row.catatan_legal }}</td>
+            <td></td>
+            <td></td>
+          </tr>
+        {% endfor %}
+      {% else %}
+        <tr>
+          <td colspan="2">Tidak ditemukan klausul berisiko tinggi atau menengah pada hasil analisis.</td>
+          <td></td>
+          <td></td>
+        </tr>
+      {% endif %}
+    </tbody>
+  </table>
+
+  <!-- Table 3: Diperiksa & dibuat oleh -->
+  <table class="lp-table lp-signoff">
+    <colgroup>
+      <col style="width: 16%" />
+      <col style="width: 19%" />
+      <col style="width: 23%" />
+      <col style="width: 20%" />
+      <col style="width: 22%" />
+    </colgroup>
+    <tbody>
+      <tr>
+        <td class="lp-label lp-center" rowspan="3">Diperiksa &amp; dibuat oleh</td>
+        <th colspan="2">LEGAL&amp;CORPORATE ADM SENIOR MANAGER</th>
+        <th colspan="2">PEMBUAT</th>
+      </tr>
+      <tr>
+        <th>Tanggal</th>
+        <th>Paraf/Inisial</th>
+        <th>Tanggal</th>
+        <th>Paraf/Inisial</th>
+      </tr>
+      <tr class="lp-signoff-box">
+        <td></td>
+        <td></td>
+        <td></td>
+        <td></td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

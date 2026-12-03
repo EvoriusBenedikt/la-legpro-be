@@ -37,7 +37,7 @@ import internal_docs
 import templates
 from routers import admin, admin_access_grants, engineer
 from routers import chat, chat_attachments, repository, knowledge_graph
-from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso, public_demo, summary_reports, sop_studio, policy_analysis
+from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso, public_demo, summary_reports, inspection_sheets, sop_studio, policy_analysis
 from routers.notification import router as notification_router
 from services.app_config import docs_kwargs
 from services.app_state import API_STATS
@@ -175,6 +175,7 @@ app.include_router(scraper.router, prefix="/api", tags=["scraper"])
 app.include_router(notification_router, prefix="/api", tags=["notification"])
 app.include_router(public_demo.router)
 app.include_router(summary_reports.router)
+app.include_router(inspection_sheets.router)
 app.include_router(sop_studio.router)
 app.include_router(policy_analysis.router)
 
