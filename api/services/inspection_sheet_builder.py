@@ -16,6 +16,7 @@ from models.inspection_sheet import InspectionSheetPayload, InspectionSheetRow
 from models.summary_report import PartySummary, SummaryReportPayload
 from services import pg_service
 from services.llm_client import call_llm, extract_json
+from services.signature_scanner import SignatureScanResult, scan_document_signatures
 from services.summary_report_builder import NOT_SPECIFIED
 
 _INDO_MONTHS = (
@@ -276,6 +277,69 @@ def _condense_rows_indonesian(rows: list[InspectionSheetRow]) -> list[Inspection
     return rows
 
 
+def _build_template_summary_row(
+    summary_payload: SummaryReportPayload,
+    parsed_results: dict[str, Any],
+    risk_rows: list[InspectionSheetRow],
+    sig_scan: SignatureScanResult,
+) -> InspectionSheetRow:
+    """Build the primary numbered Summary Perjanjian + Catatan Legal row matching LP_Template."""
+    ov = summary_payload.overview
+    doc_type = _clean_text(ov.document_type, "Perjanjian")
+    doc_title = _clean_text(ov.document_title, doc_type)
+    summary_meta = parsed_results.get("summary") if isinstance(parsed_results.get("summary"), dict) else {}
+
+    points: list[str] = []
+    # 1. Jenis & Para Pihak
+    if len(summary_payload.parties) >= 2:
+        points.append(f"1. {doc_type} antara Pihak Pertama dan Pihak Kedua.")
+    else:
+        points.append(f"1. {doc_title}.")
+
+    # 2. Tujuan / Pokok Perjanjian
+    tujuan = _clean_text(
+        summary_meta.get("pokok_perjanjian") or summary_payload.executive_summary,
+        "",
+    )
+    if tujuan and "clauses reviewed." not in tujuan:
+        points.append(f"2. Tujuan: {tujuan}")
+
+    # 3. Jangka Waktu
+    eff = _clean_text(ov.execution_date, "")
+    exp = _clean_text(ov.expiration_renewal_date, "")
+    if eff or exp:
+        jw_parts = [p for p in [f"berlaku sejak {eff}" if eff else "", f"berakhir/perpanjangan {exp}" if exp else ""] if p]
+        points.append(f"3. Jangka Waktu: {', '.join(jw_parts)}.")
+
+    # 4. Hukum yang Berlaku & Penyelesaian Perselisihan
+    gov_law = _clean_text(ov.governing_law_jurisdiction, "")
+    if gov_law:
+        points.append(f"4. Hukum yang Berlaku & Penyelesaian Perselisihan: {gov_law}.")
+
+    # 5+. Ringkasan klausul berisiko / wajib yang perlu perhatian
+    next_num = len(points) + 1
+    for r in risk_rows[:6]:
+        points.append(f"{next_num}. {r.summary_perjanjian}")
+        next_num += 1
+
+    # Catatan Legal
+    legal_notes: list[str] = [
+        "Mohon konfirmasinya apakah semua ketentuan sudah sesuai dengan kesepakatan Para Pihak."
+    ]
+    if sig_scan.status in {"Belum Ditandatangani", "Tertandatangani Sebagian"}:
+        legal_notes.append(f"[Tanda Tangan: {sig_scan.status}] {sig_scan.detail}")
+    for r in risk_rows[:6]:
+        legal_notes.append(f"• {r.catatan_legal}")
+
+    highest_rating = "High" if any(r.risk_rating == "High" for r in risk_rows) else "Medium"
+    return InspectionSheetRow(
+        clause_ref="Ringkasan Perjanjian",
+        risk_rating=highest_rating,
+        summary_perjanjian="\n".join(points),
+        catatan_legal="\n\n".join(legal_notes),
+    )
+
+
 def build_inspection_sheet_payload(
     doc_row: dict[str, Any],
     summary_payload: SummaryReportPayload,
@@ -283,9 +347,10 @@ def build_inspection_sheet_payload(
     pemohon_override: Optional[str] = None,
     use_llm_condense: bool = True,
 ) -> InspectionSheetPayload:
-    """Assemble InspectionSheetPayload in Bahasa Indonesia from SummaryReportPayload + doc_row."""
+    """Assemble InspectionSheetPayload in Bahasa Indonesia strictly following LP_Template."""
     ov = summary_payload.overview
     filename = str(doc_row.get("filename") or "Dokumen")
+    doc_id = str(doc_row.get("id") or "")
     raw_res = doc_row.get("results_json")
     parsed_results = json.loads(raw_res) if isinstance(raw_res, str) else (raw_res or {})
     if not isinstance(parsed_results, dict):
@@ -293,35 +358,40 @@ def build_inspection_sheet_payload(
 
     doc_type = _clean_text(ov.document_type, "")
     doc_title = _clean_text(ov.document_title, os.path.splitext(filename)[0])
-    perihal = f"{doc_type} – {doc_title}" if doc_type and doc_type.lower() not in doc_title.lower() else doc_title
+    raw_perihal = f"{doc_type} – {doc_title}" if doc_type and doc_type.lower() not in doc_title.lower() else doc_title
+    perihal = raw_perihal.upper()
 
     if summary_payload.parties:
-        party_parts = []
+        party_lines = []
         for idx, p in enumerate(summary_payload.parties):
             pname = _clean_text(p.party_name, "")
             if not pname:
                 continue
             label = "Pihak Pertama" if idx == 0 else ("Pihak Kedua" if idx == 1 else f"Pihak Ke-{idx + 1}")
-            party_parts.append(f"{label}: {pname}")
-        para_pihak = " ; ".join(party_parts) if party_parts else "-"
+            party_lines.append(f'- {pname} ("{label}")')
+        para_pihak = "\n".join(party_lines) if party_lines else "-"
     else:
         para_pihak = "-"
 
     nomor = (nomor_override or "").strip() or generate_default_lp_nomor(doc_type, filename)
     tanggal = _clean_text(ov.execution_date, "") or _format_indo_date(datetime.now(timezone.utc))
-    pemohon = (pemohon_override or "").strip() or detect_pemohon(summary_payload.parties, parsed_results)
 
-    exec_sum = _clean_text(summary_payload.executive_summary, "")
-    if exec_sum and "clauses reviewed." not in exec_sum:
-        keterangan = exec_sum
-    else:
-        h_cnt = len(summary_payload.risk_summary.high_risk)
-        m_cnt = len(summary_payload.risk_summary.medium_risk)
-        keterangan = f"Pemeriksaan hukum atas {doc_title} ({h_cnt} risiko tinggi, {m_cnt} risiko menengah)."
+    raw_pemohon = (pemohon_override or "").strip() or detect_pemohon(summary_payload.parties, parsed_results)
+    pemohon = raw_pemohon if raw_pemohon.lower().startswith("divisi/bagian") else f"Divisi/Bagian : {raw_pemohon}"
 
-    rows = _build_deterministic_rows(summary_payload, parsed_results)
-    if use_llm_condense and rows:
-        rows = _condense_rows_indonesian(rows)
+    sig_scan = scan_document_signatures(doc_id, filename)
+
+    keterangan_lines = ["- Perjanjian ini telah diketahui dan disetujui oleh user LINTASARTA."]
+    if sig_scan.status:
+        detail_suffix = f" ({sig_scan.detail})" if sig_scan.detail and sig_scan.detail != sig_scan.status else ""
+        keterangan_lines.append(f"- Status Tanda Tangan: {sig_scan.status}{detail_suffix}")
+    keterangan = "\n".join(keterangan_lines)
+
+    risk_rows = _build_deterministic_rows(summary_payload, parsed_results)
+    if use_llm_condense and risk_rows:
+        risk_rows = _condense_rows_indonesian(risk_rows)
+
+    template_row = _build_template_summary_row(summary_payload, parsed_results, risk_rows, sig_scan)
 
     return InspectionSheetPayload(
         perihal=perihal,
@@ -330,5 +400,7 @@ def build_inspection_sheet_payload(
         tanggal=tanggal,
         pemohon=pemohon,
         keterangan=keterangan,
-        rows=rows,
+        signature_status=sig_scan.status,
+        signature_detail=sig_scan.detail,
+        rows=[template_row],
     )

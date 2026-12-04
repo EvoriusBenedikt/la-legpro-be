@@ -73,6 +73,8 @@ async def prepare_inspection_sheet(
                 "tanggal": lp.tanggal,
                 "pemohon": lp.pemohon,
                 "keterangan": lp.keterangan,
+                "signature_status": lp.signature_status,
+                "signature_detail": lp.signature_detail,
                 "risk_row_count": len(lp.rows),
                 "rows": [r.model_dump() for r in lp.rows],
             }

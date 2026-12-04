@@ -998,7 +998,7 @@ def detect_missing_clauses(
         raw = call_llm(
             [{"role": "user", "content": prompt}],
             temperature=0.1,
-            timeout=20,
+            timeout=45,
             max_attempts=2,
             thinking=False,
         )

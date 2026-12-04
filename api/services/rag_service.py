@@ -162,7 +162,7 @@ def _normalize_clause_label(raw_label: str) -> str:
 
 
 _PROSE_WORDS_RE = re.compile(
-    r'\b(?:yang\s+ditandatangani|sebagaimana|merupakan|adalah|tersebut|dimaksud|berdasarkan|apabila|dalam\s+hal|ayat\s*\(\d+\)|ayat\s+\d+|tidak\s+terpisahkan)\b',
+    r'\b(?:yang\s+ditandatangani|sebagaimana|merupakan|adalah|tersebut|dimaksud|berdasarkan|apabila|dalam\s+hal|ayat\s*\(\d+\)|ayat\s+\d+|tidak\s+terpisahkan|kitab\s+undang|kuh\s*perdata|kuhper|kuhp|yang\s+menyatakan|undang[-\s]?undang\s+nomor|uu\s+no\.?|pp\s+no\.?|pojk|seojk|permen)\b',
     re.I
 )
 _PREV_PREPOSITION_RE = re.compile(
@@ -174,8 +174,9 @@ _PREV_PREPOSITION_RE = re.compile(
 def _is_valid_pasal_num(tok: str) -> bool:
     if not tok or len(tok) > 4:
         return False
-    if re.match(r'^\d+[A-Za-z]?$', tok):
-        return True
+    m_num = re.match(r'^(\d+)[A-Za-z]?$', tok)
+    if m_num:
+        return 1 <= int(m_num.group(1)) <= 250
     if re.match(r'^[IVXLCDM]+$', tok, re.I):
         return True
     if len(tok) <= 3 and all(c in '0123456789OIlLTSB' for c in tok.upper()):
@@ -507,6 +508,8 @@ def extract_document_metadata_combined(text: str) -> tuple[dict, str | None, int
         '  "archetype": "PKS" | "NDA" | "DSA" | "MSA" | "EMPLOYMENT" | "PROCUREMENT" | "LEASE" | "GENERAL",\n'
         '  "pihak_pertama": "nama lengkap perusahaan/entitas pihak pertama",\n'
         '  "pihak_kedua": "nama lengkap perusahaan/entitas pihak kedua",\n'
+        '  "peran_pihak_pertama": "peran pihak pertama (Penyedia / Pelanggan / Pemberi Kerja / Penerima Kerja / Pengungkap / Mitra, atau null)",\n'
+        '  "peran_pihak_kedua": "peran pihak kedua (Penyedia / Pelanggan / Pemberi Kerja / Penerima Kerja / Penerima / Mitra, atau null)",\n'
         '  "sektor_bisnis": "teknologi / keuangan / ketenagakerjaan / perbankan / dll",\n'
         '  "pokok_perjanjian": "deskripsi singkat isi perjanjian dalam 1 kalimat",\n'
         '  "tanggal_pembuatan": "YYYY-MM-DD atau null",\n'
@@ -616,6 +619,8 @@ def understand_document(text: str) -> dict:
         '  "archetype": "PKS" | "NDA" | "DSA" | "MSA" | "EMPLOYMENT" | "PROCUREMENT" | "LEASE" | "GENERAL",\n'
         '  "pihak_pertama": "nama lengkap perusahaan/entitas pihak pertama",\n'
         '  "pihak_kedua": "nama lengkap perusahaan/entitas pihak kedua",\n'
+        '  "peran_pihak_pertama": "peran pihak pertama (Penyedia / Pelanggan / Pemberi Kerja / Penerima Kerja / Pengungkap / Mitra, atau null)",\n'
+        '  "peran_pihak_kedua": "peran pihak kedua (Penyedia / Pelanggan / Pemberi Kerja / Penerima Kerja / Penerima / Mitra, atau null)",\n'
         '  "sektor_bisnis": "teknologi / keuangan / ketenagakerjaan / perbankan / dll",\n'
         '  "pokok_perjanjian": "deskripsi singkat isi perjanjian dalam 1 kalimat"\n'
         '}\n\n'

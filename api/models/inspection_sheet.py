@@ -19,6 +19,8 @@ class InspectionSheetPayload(BaseModel):
     tanggal: str
     pemohon: str
     keterangan: str
+    signature_status: str = ""
+    signature_detail: str = ""
     rows: list[InspectionSheetRow] = Field(default_factory=list)
 
 

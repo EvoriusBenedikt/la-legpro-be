@@ -727,7 +727,7 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
     grant_rows = pg_service.query(
         "SELECT ag.id, ag.doc_id, ag.expires_at, r.judul, r.nomor, r.jenis "
         "FROM access_grants ag "
-        "LEFT JOIN regulations r ON r.id = ag.doc_id "
+        "LEFT JOIN regulations r ON r.id::text = ag.doc_id "
         "WHERE ag.granted_to = %s AND (ag.expires_at IS NULL OR ag.expires_at > NOW()) "
         "ORDER BY ag.created_at DESC",
         (uid,),

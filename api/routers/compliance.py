@@ -1799,7 +1799,16 @@ def _run_extract_pass(
     posisi_raw = (pihak_kita or "pertama").strip().lower()
     pihak_kita_key = "kedua" if posisi_raw == "kedua" else "pertama"
     pihak_kita_nama = pihak_2 if pihak_kita_key == "kedua" else pihak_1
-    peran_kita_clean = favorability.normalize_peran(peran_kita)
+    raw_peran = peran_kita
+    if not raw_peran:
+        raw_peran = (
+            doc_ctx.get("peran_pihak_kedua")
+            if pihak_kita_key == "kedua"
+            else doc_ctx.get("peran_pihak_pertama")
+        )
+    peran_kita_clean = favorability.normalize_peran(raw_peran) or (
+        str(raw_peran).strip() if raw_peran and str(raw_peran).strip().lower() not in {"null", "none"} else None
+    )
     print(f"[Compliance] Scoring position for: {pihak_kita_nama} ({peran_kita_clean or 'peran tidak ditentukan'})")
 
     tanggal_berakhir = None
