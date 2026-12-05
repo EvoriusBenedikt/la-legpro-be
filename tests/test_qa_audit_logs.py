@@ -110,7 +110,14 @@ def test_admin_qa_audit_strictly_admin_only():
             guard(current_user={"id": "u", "username": "u", "role": denied_role})
         assert exc_403.value.status_code == 403
 
-    admin_user = {"id": "u-admin", "username": "admin", "role": "admin"}
+    admin_user = {
+        "id": "u-admin",
+        "username": "admin",
+        "role": "admin",
+        "company_id": "comp_1",
+        "company_slug": "comp-1",
+        "company_name": "Comp 1",
+    }
     assert guard(current_user=admin_user)["role"] == "admin"
 
     with patch.object(

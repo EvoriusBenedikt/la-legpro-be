@@ -12,6 +12,7 @@ connectivity check plus the idempotent default-taxonomy seed, and audit
 logging goes through services.pg_service.
 """
 import os
+from typing import Optional
 
 from services import pg_service
 
@@ -172,12 +173,29 @@ def init_main_db():
         print(f"Warning: ai_qa_audit_logs schema ensure: {e}")
 
 
-def log_audit(user_id: str, action_type: str, resource_id: str = "", details: str = ""):
+def log_audit(
+    user_id: str,
+    action_type: str,
+    resource_id: str = "",
+    details: str = "",
+    company_id: Optional[str] = None,
+):
     try:
+        resolved_company_id = company_id or None
+        if resolved_company_id is None and user_id:
+            try:
+                user_row = pg_service.query_one(
+                    "SELECT company_id FROM users WHERE id = %s",
+                    (user_id,),
+                )
+                if user_row:
+                    resolved_company_id = user_row.get("company_id") or None
+            except Exception:
+                resolved_company_id = None
         pg_service.execute(
-            "INSERT INTO audit_logs (user_id, action_type, resource_id, details) "
-            "VALUES (%s, %s, %s, %s)",
-            (user_id, action_type, resource_id, details),
+            "INSERT INTO audit_logs (user_id, action_type, resource_id, details, company_id) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (user_id, action_type, resource_id, details, resolved_company_id),
         )
     except Exception as e:
         print(f"Failed to write audit log: {e}")

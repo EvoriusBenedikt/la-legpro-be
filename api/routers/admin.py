@@ -9,7 +9,7 @@ from typing import Optional
 from pydantic import BaseModel
 from psycopg import errors as pg_errors
 import auth
-from services import pg_service
+from services import pg_service, tenant_service
 from services.db_service import log_audit
 from services.grant_policy import (AUDIT_DETAILS_SEARCH_SQL, active_grant_sql,
                                    redact_audit_details)
@@ -29,9 +29,29 @@ class KGExclusion(BaseModel):
 # four 200px scrollable card lists.
 DOC_DETAILS_LIMIT = 100
 
+
+def _resolve_tenant(company_slug: Optional[str], current_user: dict) -> dict:
+    slug = company_slug if isinstance(company_slug, str) else None
+    return tenant_service.resolve_admin_tenant(slug, current_user)
+
+
+def _require_kg_rule_role(current_user: dict) -> dict:
+    role = (current_user.get("role") or "").strip().lower()
+    if role not in ("super_admin", "insinyur ti"):
+        raise HTTPException(
+            status_code=403,
+            detail="Akses ditolak. Fitur ini khusus untuk role Insinyur TI atau Super Admin.",
+        )
+    return current_user
+
+
 @router.get("/dashboard")
-async def admin_dashboard(current_user: dict = Depends(auth.require_role("admin"))):
+async def admin_dashboard(
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_role("admin")),
+):
     """FR-26: Admin-only dashboard with system stats and audit logs."""
+    tenant = _resolve_tenant(company_slug, current_user)
     # 1. Document Processing Status & Details (ORDER BY id keeps the
     #    DOC_DETAILS_LIMIT slice deterministic)
     all_docs = pg_service.query(
@@ -82,14 +102,22 @@ async def admin_dashboard(current_user: dict = Depends(auth.require_role("admin"
     doc_by_jenis = pg_service.query(
         "SELECT jenis, COUNT(*) as count FROM regulations GROUP BY jenis ORDER BY count DESC LIMIT 10")
 
-    # 4. Active Access Grants count (Migration M3: expires_at is TIMESTAMPTZ
-    # in PG -- the legacy empty-string case no longer exists)
+    # 4. Active Access Grants & Active Users counts (tenant-scoped)
     grants_row = pg_service.query_one(
         "SELECT COUNT(*) AS n FROM access_grants ag "
         "JOIN users recipient ON recipient.id = ag.granted_to "
         "AND recipient.is_active = TRUE "
-        "WHERE " + active_grant_sql("ag"))
+        "WHERE recipient.company_id = %s AND " + active_grant_sql("ag"),
+        (tenant["id"],),
+    )
     active_grants = grants_row["n"] if grants_row else 0
+
+    users_row = pg_service.query_one(
+        "SELECT COUNT(*) AS n FROM users "
+        "WHERE is_active = TRUE AND company_id = %s",
+        (tenant["id"],),
+    )
+    active_users = users_row["n"] if users_row else 0
 
     # 5. (Moved 2026-10-06, critique P1) Audit logs no longer ride this
     #    payload: the LIMIT-100 snapshot could not be paged past the newest
@@ -115,11 +143,17 @@ async def admin_dashboard(current_user: dict = Depends(auth.require_role("admin"
         print(f"Vector store health check failed: {e}")
 
     return {
+        "company": {
+            "id": tenant["id"],
+            "name": tenant["name"],
+            "slug": tenant["slug"],
+        },
         "doc_status": doc_status,
         "doc_details": doc_details,
         "doc_by_klasifikasi": doc_by_klasifikasi,
         "doc_by_jenis": doc_by_jenis,
         "active_grants": active_grants,
+        "active_users": active_users,
         "system_health": {
             "sqlite": db_ok,
             "chromadb": chroma_ok
@@ -130,8 +164,9 @@ async def admin_dashboard(current_user: dict = Depends(auth.require_role("admin"
 # routers/admin_access_grants.py (migration 012).
 
 @router.get("/kg-exclusions")
-async def get_kg_exclusions(current_user: dict = Depends(auth.require_role("admin"))):
+async def get_kg_exclusions(current_user: dict = Depends(auth.require_exact_role("insinyur ti"))):
     """FR-30: Get all entity exclusions"""
+    _require_kg_rule_role(current_user)
     rows = pg_service.query(
         "SELECT id, entity_name, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at "
         "FROM kg_exclusions ORDER BY created_at DESC")
@@ -139,8 +174,9 @@ async def get_kg_exclusions(current_user: dict = Depends(auth.require_role("admi
     return {"exclusions": exclusions}
 
 @router.post("/kg-exclusions")
-async def add_kg_exclusion(req: KGExclusion, current_user: dict = Depends(auth.require_role("admin"))):
+async def add_kg_exclusion(req: KGExclusion, current_user: dict = Depends(auth.require_exact_role("insinyur ti"))):
     """FR-30: Add entity exclusion and optionally delete existing nodes"""
+    _require_kg_rule_role(current_user)
     
     entity_name = req.entity_name.strip()
     if not entity_name:
@@ -176,8 +212,9 @@ async def add_kg_exclusion(req: KGExclusion, current_user: dict = Depends(auth.r
     return {"message": "Success", "deleted_nodes": deleted_nodes, "deleted_edges": deleted_edges}
 
 @router.delete("/kg-exclusions/{exc_id}")
-async def delete_kg_exclusion(exc_id: int, current_user: dict = Depends(auth.require_role("admin"))):
+async def delete_kg_exclusion(exc_id: int, current_user: dict = Depends(auth.require_exact_role("insinyur ti"))):
     """FR-30: Remove entity exclusion"""
+    _require_kg_rule_role(current_user)
     pg_service.execute("DELETE FROM kg_exclusions WHERE id = %s", (exc_id,))
     return {"message": "Deleted successfully"}
 
@@ -185,10 +222,11 @@ async def delete_kg_exclusion(exc_id: int, current_user: dict = Depends(auth.req
 
 @router.get("/kg-exclusions/preview")
 async def preview_kg_exclusion(entity_name: str = Query(..., min_length=1),
-                               current_user: dict = Depends(auth.require_role("admin"))):
+                               current_user: dict = Depends(auth.require_exact_role("insinyur ti"))):
     """Dry run of POST /kg-exclusions: the same case-insensitive label match
     the delete uses, counted instead of executed, so the FE confirm dialog
     can state exactly what will be destroyed before the admin commits."""
+    _require_kg_rule_role(current_user)
     name = entity_name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Entity name is required")
@@ -244,28 +282,38 @@ def _user_payload(row: dict, actor: dict) -> dict:
     }
 
 @router.get("/users")
-async def admin_list_users(current_user: dict = Depends(auth.require_exact_role("admin"))):
-    """All accounts with actor-relative manageability flags. Search/role
-    filtering is FE-side: a small corporate directory in one fetch keeps the
-    panel instant instead of round-tripping per keystroke."""
+async def admin_list_users(
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """All accounts in the active tenant with actor-relative manageability flags.
+    Search/role filtering is FE-side: a small corporate directory in one fetch
+    keeps the panel instant instead of round-tripping per keystroke."""
+    tenant = _resolve_tenant(company_slug, current_user)
     rows = pg_service.query(
         "SELECT id, username, email, role, is_active, email_verified, "
         "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at, "
         "to_char(last_login,  'YYYY-MM-DD HH24:MI:SS') AS last_login "
-        "FROM users ORDER BY LOWER(username)")
+        "FROM users WHERE company_id = %s ORDER BY LOWER(username)",
+        (tenant["id"],),
+    )
     return {"users": [_user_payload(r, current_user) for r in rows]}
 
 @router.get("/users/export")
 async def admin_export_users(
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_exact_role("admin")),
 ):
-    """Download the full user directory as CSV (all fields visible to this
+    """Download the tenant user directory as CSV (all fields visible to this
     actor). Fails gracefully on pre-migration columns via coalesce."""
+    tenant = _resolve_tenant(company_slug, current_user)
     rows = pg_service.query(
         "SELECT id, username, email, role, is_active, email_verified, "
         "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at, "
         "to_char(last_login,  'YYYY-MM-DD HH24:MI:SS') AS last_login "
-        "FROM users ORDER BY LOWER(username)")
+        "FROM users WHERE company_id = %s ORDER BY LOWER(username)",
+        (tenant["id"],),
+    )
     COLS = ["id", "username", "email", "role", "is_active",
             "email_verified", "created_at", "last_login"]
     buf = io.StringIO()
@@ -282,14 +330,18 @@ async def admin_export_users(
 
 @router.get("/users/{user_id}")
 async def admin_get_user(user_id: str,
+                         company_slug: Optional[str] = Query(None),
                          current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Single-user detail for the drawer: includes audit-log activity count
     and last five action types."""
+    tenant = _resolve_tenant(company_slug, current_user)
     row = pg_service.query_one(
         "SELECT id, username, email, role, is_active, email_verified, "
         "to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at, "
         "to_char(last_login,  'YYYY-MM-DD HH24:MI:SS') AS last_login "
-        "FROM users WHERE id = %s", (user_id,))
+        "FROM users WHERE id = %s AND company_id = %s",
+        (user_id, tenant["id"]),
+    )
     if not row:
         raise HTTPException(status_code=404, detail="User not found")
     payload = _user_payload(row, current_user)
@@ -309,6 +361,7 @@ async def admin_get_user(user_id: str,
 
 @router.post("/users/{user_id}/force-logout")
 async def admin_force_logout(user_id: str,
+                             company_slug: Optional[str] = Query(None),
                              current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Revoke every token the target holds: bumping users.token_version
     (migration 011) makes get_current_user reject all JWTs issued before, so
@@ -316,21 +369,24 @@ async def admin_force_logout(user_id: str,
     only clears the live-session list shown to admins; it does not revoke
     anything by itself. Does NOT deactivate the account; the user can log
     back in."""
-    _managed_target(user_id, current_user)
+    tenant = _resolve_tenant(company_slug, current_user)
+    _managed_target(user_id, current_user, company_id=tenant["id"])
     pg_service.execute("UPDATE users SET token_version = token_version + 1 WHERE id = %s", (user_id,))
     pg_service.execute("DELETE FROM active_sessions WHERE user_id = %s", (user_id,))
-    log_audit(current_user["id"], "FORCE_LOGOUT", user_id, "admin force-logout")
+    log_audit(current_user["id"], "FORCE_LOGOUT", user_id, "admin force-logout", company_id=tenant["id"])
     return {"message": "Session invalidated"}
 
 @router.post("/users/{user_id}/reset-password")
 async def admin_reset_password(user_id: str,
+                               company_slug: Optional[str] = Query(None),
                                current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Generate a temporary password and return it once (plain-text, for
     the admin to relay to the user out-of-band). The hash is stored; the
     plain value is never persisted. Uses the same strength rules as
     registration so the user can change it immediately via /change-password."""
     import secrets, string
-    target = _managed_target(user_id, current_user)
+    tenant = _resolve_tenant(company_slug, current_user)
+    target = _managed_target(user_id, current_user, company_id=tenant["id"])
     # Build a password that satisfies validate_password_strength:
     # ≥1 uppercase, ≥1 digit, ≥1 symbol, total 16 chars.
     alphabet = string.ascii_letters + string.digits + "!@#$%^&*()"
@@ -347,7 +403,7 @@ async def admin_reset_password(user_id: str,
     )
     # Also invalidate any live session so the new password takes effect now.
     pg_service.execute("DELETE FROM active_sessions WHERE user_id = %s", (user_id,))
-    log_audit(current_user["id"], "RESET_PASSWORD", user_id, target["username"])
+    log_audit(current_user["id"], "RESET_PASSWORD", user_id, target["username"], company_id=tenant["id"])
     return {"message": "Password reset", "temp_password": pwd}
 
 class EmailVerifiedUpdate(BaseModel):
@@ -355,23 +411,35 @@ class EmailVerifiedUpdate(BaseModel):
 
 @router.patch("/users/{user_id}/email-verified")
 async def admin_set_email_verified(user_id: str, req: EmailVerifiedUpdate,
+                                   company_slug: Optional[str] = Query(None),
                                    current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Manually mark/unmark email as verified (migration 010). Useful for
     on-premises installs with no SMTP flow."""
-    _managed_target(user_id, current_user)
+    tenant = _resolve_tenant(company_slug, current_user)
+    _managed_target(user_id, current_user, company_id=tenant["id"])
     pg_service.execute(
         "UPDATE users SET email_verified = %s WHERE id = %s",
         (req.email_verified, user_id),
     )
     log_audit(current_user["id"], "SET_EMAIL_VERIFIED", user_id,
-              f"email_verified={req.email_verified}")
+              f"email_verified={req.email_verified}", company_id=tenant["id"])
     return {"message": "Updated", "email_verified": req.email_verified}
 
-def _managed_target(user_id: str, current_user: dict) -> dict:
-    """Shared guard chain for the role/status mutations: target exists, is
-    not the actor, and sits strictly below the actor's role level."""
-    target = pg_service.query_one(
-        "SELECT id, username, role, is_active FROM users WHERE id = %s", (user_id,))
+def _managed_target(user_id: str, current_user: dict, company_id: Optional[str] = None) -> dict:
+    """Shared guard chain for the role/status mutations: target exists
+    (scoped to company_id when provided), is not the actor, and sits
+    strictly below the actor's role level."""
+    if company_id:
+        target = pg_service.query_one(
+            "SELECT id, username, role, is_active, company_id FROM users "
+            "WHERE id = %s AND company_id = %s",
+            (user_id, company_id),
+        )
+    else:
+        target = pg_service.query_one(
+            "SELECT id, username, role, is_active, company_id FROM users WHERE id = %s",
+            (user_id,),
+        )
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     if target["id"] == current_user["id"]:
@@ -385,17 +453,19 @@ def _managed_target(user_id: str, current_user: dict) -> dict:
 
 @router.patch("/users/{user_id}/role")
 async def admin_change_role(user_id: str, req: RoleUpdate,
+                            company_slug: Optional[str] = Query(None),
                             current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Promote/demote within the sub-actor slice of the ladder. Takes effect
     on the target's NEXT request: get_current_user re-reads role from the DB
     (auth.py), so the stale 24 h JWT claim cannot outlive the change."""
+    tenant = _resolve_tenant(company_slug, current_user)
     new_role = req.role.strip().lower()
     if new_role not in auth.ROLE_LEVELS:
         raise HTTPException(status_code=400, detail="Unknown role")
     actor_level = auth.get_role_level(current_user.get("role", "pengguna"))
     if auth.get_role_level(new_role) >= actor_level:
         raise HTTPException(status_code=403, detail="The new role must be below your own role level")
-    target = _managed_target(user_id, current_user)
+    target = _managed_target(user_id, current_user, company_id=tenant["id"])
     old_role = (target["role"] or "pengguna").lower()
     if old_role == new_role:
         raise HTTPException(status_code=400, detail="User already has this role")
@@ -404,16 +474,18 @@ async def admin_change_role(user_id: str, req: RoleUpdate,
         "UPDATE users SET role = %s, token_version = token_version + 1 WHERE id = %s",
         (new_role, user_id))
     log_audit(current_user["id"], "CHANGE_ROLE", user_id,
-              f"{target['username']}: {old_role} -> {new_role}")
+              f"{target['username']}: {old_role} -> {new_role}", company_id=tenant["id"])
     return {"message": "Role updated", "id": user_id, "role": new_role}
 
 @router.patch("/users/{user_id}/status")
 async def admin_set_status(user_id: str, req: StatusUpdate,
+                           company_slug: Optional[str] = Query(None),
                            current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Deactivate/reactivate. Deactivation bites on the target's next request
     (get_current_user checks is_active per request) — no waiting for JWT
     expiry — and drops their active_sessions row."""
-    target = _managed_target(user_id, current_user)
+    tenant = _resolve_tenant(company_slug, current_user)
+    target = _managed_target(user_id, current_user, company_id=tenant["id"])
     if bool(target["is_active"]) == req.is_active:
         raise HTTPException(status_code=400, detail="Account already in this state")
     if req.is_active:
@@ -427,23 +499,25 @@ async def admin_set_status(user_id: str, req: StatusUpdate,
         pg_service.execute("DELETE FROM active_sessions WHERE user_id = %s", (user_id,))
     log_audit(current_user["id"],
               "ACTIVATE_USER" if req.is_active else "DEACTIVATE_USER",
-              user_id, target["username"])
+              user_id, target["username"], company_id=tenant["id"])
     return {"message": "Status updated", "id": user_id, "is_active": req.is_active}
 
 @router.post("/users/{user_id}/unlock")
 async def admin_unlock_user(user_id: str, request: Request,
+                            company_slug: Optional[str] = Query(None),
                             current_user: dict = Depends(auth.require_exact_role("admin"))):
     """Clear a login lockout (migration 011) for a managed account: resets
     the failure counters on users and drops any login_attempts rows for that
     username so the next sign-in starts clean."""
-    target = _managed_target(user_id, current_user)
+    tenant = _resolve_tenant(company_slug, current_user)
+    target = _managed_target(user_id, current_user, company_id=tenant["id"])
     pg_service.execute(
         "UPDATE users SET failed_attempts = 0, locked_until = NULL, last_failed_at = NULL "
         "WHERE id = %s", (user_id,))
     pg_service.execute(
         "DELETE FROM login_attempts WHERE username_lower = lower(%s)", (target["username"],))
     log_audit(current_user["id"], "UNLOCK_USER", user_id,
-              f"{target['username']} ip={get_client_ip(request)}")
+              f"{target['username']} ip={get_client_ip(request)}", company_id=tenant["id"])
     return {"message": "Account unlocked", "id": user_id}
 
 # ── Audit viewer (2026-10-06, critique P1) ─────────────────────────────────
@@ -461,9 +535,13 @@ EXPORT_COLUMNS = ["id", "timestamp", "user_id", "username",
                   "action_type", "resource_id", "details"]
 
 def _audit_filters(search: Optional[str], action: Optional[str],
-                   date_from: Optional[str], date_to: Optional[str]):
+                   date_from: Optional[str], date_to: Optional[str],
+                   company_id: Optional[str] = None):
     where_sql = "WHERE 1=1"
     params: list = []
+    if company_id:
+        where_sql += " AND COALESCE(a.company_id, u.company_id) = %s"
+        params.append(company_id)
     if search:
         where_sql += (" AND (a.user_id LIKE %s OR u.username LIKE %s "
                       "OR a.resource_id LIKE %s OR " + AUDIT_DETAILS_SEARCH_SQL("a") + " LIKE %s)")
@@ -493,12 +571,14 @@ async def admin_audit_logs(
     date_to: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_role("admin")),
 ):
     """Paginated audit feed with username join (rows keep user_id; username
     is NULL for accounts that no longer exist — the FE falls back to the
     UUID)."""
-    where_sql, params = _audit_filters(search, action, date_from, date_to)
+    tenant = _resolve_tenant(company_slug, current_user)
+    where_sql, params = _audit_filters(search, action, date_from, date_to, company_id=tenant["id"])
     total_row = pg_service.query_one(
         f"SELECT COUNT(*) AS n {AUDIT_FROM_JOIN}{where_sql}", params)
     total = total_row["n"] if total_row else 0
@@ -510,8 +590,10 @@ async def admin_audit_logs(
     for r in logs:
         r["details"] = redact_audit_details(r["action_type"], r["details"])
     action_types = [r["action_type"] for r in pg_service.query(
-        "SELECT DISTINCT action_type FROM audit_logs "
-        "WHERE action_type IS NOT NULL ORDER BY action_type")]
+        f"SELECT DISTINCT a.action_type {AUDIT_FROM_JOIN}"
+        "WHERE a.action_type IS NOT NULL AND COALESCE(a.company_id, u.company_id) = %s "
+        "ORDER BY a.action_type",
+        [tenant["id"]])]
     return {"logs": logs, "total": total, "page": page,
             "page_size": page_size, "action_types": action_types}
 
@@ -522,14 +604,16 @@ async def admin_audit_export(
     action: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_role("admin")),
 ):
     """Download the FULL filtered set (not just the visible page) as CSV or
     JSON. Bounded at 100k rows — an unfiltered dump is the whole table, and
     the cap keeps memory sane on any realistic corpus."""
+    tenant = _resolve_tenant(company_slug, current_user)
     if fmt not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="format must be csv or json")
-    where_sql, params = _audit_filters(search, action, date_from, date_to)
+    where_sql, params = _audit_filters(search, action, date_from, date_to, company_id=tenant["id"])
     rows = pg_service.query(
         f"{AUDIT_SELECT}{AUDIT_FROM_JOIN}{where_sql} ORDER BY a.id DESC LIMIT 100000",
         params)
@@ -571,9 +655,11 @@ async def admin_qa_audit_logs(
     date_to: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_exact_role("admin")),
 ):
     """Admin-only paginated Q&A + user feedback audit log."""
+    tenant = _resolve_tenant(company_slug, current_user)
     from services.qa_audit_service import query_qa_audit_logs
     return query_qa_audit_logs(
         page=page,
@@ -585,6 +671,7 @@ async def admin_qa_audit_logs(
         feedback=feedback,
         date_from=date_from,
         date_to=date_to,
+        company_id=tenant["id"],
     )
 
 
@@ -598,9 +685,11 @@ async def admin_qa_audit_export(
     feedback: Optional[str] = Query(None),
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_exact_role("admin")),
 ):
     """Admin-only CSV/JSON export of filtered Q&A + feedback audit rows."""
+    tenant = _resolve_tenant(company_slug, current_user)
     if fmt not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="format must be csv or json")
     from services.qa_audit_service import export_qa_audit_logs
@@ -612,6 +701,7 @@ async def admin_qa_audit_export(
         feedback=feedback,
         date_from=date_from,
         date_to=date_to,
+        company_id=tenant["id"],
     )
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     disposition = f'attachment; filename="qa-audit-logs-{stamp}.{fmt}"'
@@ -646,13 +736,15 @@ async def admin_qa_audit_export(
 async def admin_qa_analytics(
     period: str = Query("30d"),
     min_rated: int = Query(3, ge=1, le=50),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_exact_role("admin")),
 ):
     """Admin-only Q&A analytics: most asked by topic, trend per period, and topic satisfaction."""
+    tenant = _resolve_tenant(company_slug, current_user)
     if period not in ("7d", "30d", "90d"):
         raise HTTPException(status_code=400, detail="period must be 7d, 30d, or 90d")
     from services.qa_audit_service import get_qa_analytics
-    return get_qa_analytics(period=period, min_rated=min_rated)
+    return get_qa_analytics(period=period, min_rated=min_rated, company_id=tenant["id"])
 
 
 # ── Case 22: Unified Traceability Bundle & Export ─────────────────────────────
@@ -696,12 +788,44 @@ def _build_traceability_bundle(report_id: str) -> dict:
     }
 
 
+def _verify_report_tenant(report_id: str, tenant_id: str) -> None:
+    """Verify report ownership belongs to tenant_id via compliance_history or ai_qa_audit_logs."""
+    owner_row = pg_service.query_one(
+        "SELECT u.company_id "
+        "FROM compliance_history ch "
+        "LEFT JOIN users u ON u.id = ch.user_id "
+        "WHERE ch.id = %s LIMIT 1",
+        (report_id,),
+    )
+    if owner_row is not None:
+        owner_company = owner_row.get("company_id")
+        if owner_company == tenant_id:
+            return
+        if owner_company is not None:
+            raise HTTPException(status_code=404, detail="Report not found")
+
+    qa_row = pg_service.query_one(
+        "SELECT COALESCE(q.company_id, u.company_id) AS company_id "
+        "FROM ai_qa_audit_logs q "
+        "LEFT JOIN users u ON u.id = q.user_id "
+        "WHERE q.report_id = %s "
+        "ORDER BY q.id ASC LIMIT 1",
+        (report_id,),
+    )
+    if qa_row and qa_row.get("company_id") == tenant_id:
+        return
+    raise HTTPException(status_code=404, detail="Report not found")
+
+
 @router.get("/traceability/{report_id}")
 async def get_traceability_bundle(
     report_id: str,
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(_require_audit_or_sec),
 ):
     """Unified audit & traceability bundle for a workspace/report (Case 22)."""
+    tenant = _resolve_tenant(company_slug, current_user)
+    _verify_report_tenant(report_id, tenant["id"])
     return _build_traceability_bundle(report_id)
 
 
@@ -709,12 +833,15 @@ async def get_traceability_bundle(
 async def export_traceability_bundle(
     report_id: str,
     format: str = Query("json"),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(_require_audit_or_sec),
 ):
     """Export unified traceability timeline as JSON or CSV (Case 22)."""
+    tenant = _resolve_tenant(company_slug, current_user)
     fmt = format.lower()
     if fmt not in ("json", "csv"):
         raise HTTPException(status_code=400, detail="format must be json or csv")
+    _verify_report_tenant(report_id, tenant["id"])
     bundle = _build_traceability_bundle(report_id)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     disposition = f'attachment; filename="traceability-{report_id}-{stamp}.{fmt}"'

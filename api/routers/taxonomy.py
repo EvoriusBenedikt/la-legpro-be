@@ -25,8 +25,8 @@ class TaxonomyUpdate(BaseModel):
     is_active: Optional[bool] = None
 
 def check_permission(user: dict):
-    role = (user.get("role") or "").lower()
-    if role not in ["sekretaris perusahaan", "admin", "insinyur ti", "super_admin"]:
+    role = (user.get("role") or "").strip().lower()
+    if role not in ("super_admin", "insinyur ti"):
         raise HTTPException(status_code=403, detail="Akses ditolak")
 
 # Hardening (2026-10-06): document_taxonomy.name has no DB length cap and the
@@ -165,8 +165,8 @@ def delete_taxonomy(tax_id: int, current_user: dict = Depends(get_current_user))
         "WHERE t.id = %s GROUP BY t.id, t.name",
         (tax_id,)
     )
-    role = (current_user.get("role") or "").lower()
-    if role not in ["admin", "insinyur ti", "super_admin"]:
+    role = (current_user.get("role") or "").strip().lower()
+    if role not in ("insinyur ti", "super_admin"):
         if row and int(row["n"]) > 0:
             raise HTTPException(
                 status_code=403,

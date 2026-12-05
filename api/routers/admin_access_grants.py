@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 import auth
 from services import grant_policy as gp
-from services import pg_service
+from services import pg_service, tenant_service
 from services.db_service import log_audit
 
 router = APIRouter(prefix="/api/admin/access-grants", tags=["admin-access-grants"])
@@ -89,10 +89,19 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _filters(status, search, permission, expiring, never_expires, granted_by):
+def _resolve_tenant(company_slug: Optional[str], current_user: dict) -> dict:
+    slug = company_slug if isinstance(company_slug, str) else None
+    return tenant_service.resolve_admin_tenant(slug, current_user)
+
+
+def _filters(status, search, permission, expiring, never_expires, granted_by,
+             company_id: Optional[str] = None):
     """Shared WHERE for list and /ids. Returns (where_sql, params)."""
     clauses = ["recipient.is_active = TRUE"]
     params: list = []
+    if company_id:
+        clauses.append("recipient.company_id = %s")
+        params.append(company_id)
     if status == "expired":
         clauses.append("(ag.revoked_at IS NULL AND ag.expires_at IS NOT NULL AND ag.expires_at < NOW())")
         if expiring or never_expires:
@@ -120,14 +129,21 @@ def _filters(status, search, permission, expiring, never_expires, granted_by):
     return "WHERE " + " AND ".join(clauses) + " ", params
 
 
-def _lock_grant(conn, grant_id: str) -> dict:
-    row = conn.execute(
-        "SELECT ag.*, ru.username AS grantee_name, gb.username AS granter_name, r.judul "
+def _lock_grant(conn, grant_id: str, company_id: Optional[str] = None) -> dict:
+    sql = (
+        "SELECT ag.*, recipient.username AS grantee_name, gb.username AS granter_name, r.judul "
         "FROM access_grants ag "
-        "LEFT JOIN users ru ON ru.id = ag.granted_to "
+        "LEFT JOIN users recipient ON recipient.id = ag.granted_to "
         "LEFT JOIN users gb ON gb.id = ag.granted_by "
         "LEFT JOIN regulations r ON ag.doc_id = r.id::text "
-        "WHERE ag.id = %s FOR UPDATE OF ag", (grant_id,)).fetchone()
+        "WHERE ag.id = %s"
+    )
+    params: list = [grant_id]
+    if company_id:
+        sql += " AND recipient.company_id = %s"
+        params.append(company_id)
+    sql += " FOR UPDATE OF ag"
+    row = conn.execute(sql, tuple(params)).fetchone()
     if not row:
         raise GrantError(404, "not_found", "Grant tidak ditemukan.")
     return row
@@ -183,17 +199,17 @@ def _do_visibility(conn, g: dict, actor: dict, visible: bool) -> Optional[tuple]
     return ("UPDATE_ACCESS_REASON_VISIBILITY", _audit_text(g, f"reason_visible: {old} -> {new}"))
 
 
-def _flush_audit(actor: dict, items: list) -> None:
+def _flush_audit(actor: dict, items: list, company_id: Optional[str] = None) -> None:
     for g_id, entry in items:
         if entry:
-            log_audit(actor["id"], entry[0], g_id, entry[1])
+            log_audit(actor["id"], entry[0], g_id, entry[1], company_id=company_id)
 
 
-def _run_single(grant_id: str, actor: dict, fn):
+def _run_single(grant_id: str, actor: dict, fn, company_id: Optional[str] = None):
     """Lock the grant, apply fn(conn, grant) in one transaction, audit after commit."""
     try:
         with pg_service.get_conn() as conn:
-            g = _lock_grant(conn, grant_id)
+            g = _lock_grant(conn, grant_id, company_id=company_id)
             entry = fn(conn, g)
     except GrantError as e:
         raise _http(e)
@@ -202,7 +218,7 @@ def _run_single(grant_id: str, actor: dict, fn):
     except Exception:
         logger.exception("access grant mutation failed")
         raise HTTPException(status_code=500, detail="Internal server error")
-    _flush_audit(actor, [(grant_id, entry)])
+    _flush_audit(actor, [(grant_id, entry)], company_id=company_id)
     return g, entry
 
 
@@ -219,9 +235,12 @@ async def list_grants(
     sort: Literal["newest", "expiry", "last_accessed", "username"] = Query("newest"),
     page: int = Query(1, ge=1, le=100000),
     page_size: int = Query(25, ge=1, le=100),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_role("admin")),
 ):
-    where_sql, params = _filters(status, search, permission, expiring, never_expires, granted_by)
+    tenant = _resolve_tenant(company_slug, current_user)
+    where_sql, params = _filters(status, search, permission, expiring, never_expires, granted_by,
+                                 company_id=tenant["id"])
     total_row = pg_service.query_one(f"SELECT COUNT(*) AS n {FROM_SQL}{where_sql}", params)
     total = total_row["n"] if total_row else 0
     soon = int(gp.EXPIRING_SOON_DAYS)
@@ -241,11 +260,15 @@ async def list_grants(
         f"{FROM_SQL}{where_sql}ORDER BY {SORTS[sort]} LIMIT %s OFFSET %s",
         params + [page_size, (page - 1) * page_size])
     active_row = pg_service.query_one(
-        f"SELECT COUNT(*) AS n {FROM_SQL}WHERE recipient.is_active = TRUE AND {gp.active_grant_sql('ag')}")
+        f"SELECT COUNT(*) AS n {FROM_SQL}"
+        f"WHERE recipient.is_active = TRUE AND recipient.company_id = %s AND {gp.active_grant_sql('ag')}",
+        (tenant["id"],))
     granters = pg_service.query(
         "SELECT DISTINCT gb.id, gb.username FROM access_grants ag "
+        "JOIN users recipient ON recipient.id = ag.granted_to "
         "JOIN users gb ON gb.id = ag.granted_by "
-        "WHERE ag.revoked_at IS NULL ORDER BY gb.username LIMIT 200")
+        "WHERE ag.revoked_at IS NULL AND recipient.company_id = %s ORDER BY gb.username LIMIT 200",
+        (tenant["id"],))
     return {
         "grants": rows, "total": total, "page": page, "page_size": page_size,
         "active_total": active_row["n"] if active_row else 0,
@@ -262,9 +285,12 @@ async def list_grant_ids(
     never_expires: bool = Query(False),
     granted_by: Optional[str] = Query(None, max_length=64),
     sort: Literal["newest", "expiry", "last_accessed", "username"] = Query("newest"),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_role("admin")),
 ):
-    where_sql, params = _filters(status, search, permission, expiring, never_expires, granted_by)
+    tenant = _resolve_tenant(company_slug, current_user)
+    where_sql, params = _filters(status, search, permission, expiring, never_expires, granted_by,
+                                 company_id=tenant["id"])
     total_row = pg_service.query_one(f"SELECT COUNT(*) AS n {FROM_SQL}{where_sql}", params)
     total = total_row["n"] if total_row else 0
     rows = pg_service.query(
@@ -291,10 +317,12 @@ async def grant_history(
     date_to: Optional[str] = Query(None, max_length=10),
     page: int = Query(1, ge=1, le=100000),
     page_size: int = Query(25, ge=1, le=100),
+    company_slug: Optional[str] = Query(None),
     current_user: dict = Depends(auth.require_role("admin")),
 ):
-    clauses = ["TRUE"]
-    params: list = []
+    tenant = _resolve_tenant(company_slug, current_user)
+    clauses = ["COALESCE(recipient.company_id, ag.company_id) = %s"]
+    params: list = [tenant["id"]]
     if event_type:
         clauses.append("e.event_type = %s")
         params.append(event_type)
@@ -312,12 +340,17 @@ async def grant_history(
     if d_to:
         clauses.append("e.created_at < (%s::date + INTERVAL '1 day')")
         params.append(d_to)
+    history_from = (
+        "FROM access_grant_events e "
+        "LEFT JOIN users recipient ON recipient.id = e.granted_to "
+        "LEFT JOIN access_grants ag ON ag.id = e.grant_id "
+    )
     where_sql = "WHERE " + " AND ".join(clauses) + " "
-    total_row = pg_service.query_one(f"SELECT COUNT(*) AS n FROM access_grant_events e {where_sql}", params)
+    total_row = pg_service.query_one(f"SELECT COUNT(*) AS n {history_from}{where_sql}", params)
     events = pg_service.query(
         "SELECT e.id, e.grant_id, e.event_type, e.actor_name, e.grantee_name, e.doc_title, "
         f"e.doc_id, e.old_value, e.new_value, {gp.iso_z('e.created_at')} AS created_at "
-        f"FROM access_grant_events e {where_sql}ORDER BY e.id DESC LIMIT %s OFFSET %s",
+        f"{history_from}{where_sql}ORDER BY e.id DESC LIMIT %s OFFSET %s",
         params + [page_size, (page - 1) * page_size])
     return {"events": events, "total": total_row["n"] if total_row else 0,
             "page": page, "page_size": page_size}
@@ -353,7 +386,12 @@ def _notify_grant_change(grant_id: str, actor: dict, kind: str, event_type: str,
 
 
 @router.post("/bulk")
-async def bulk_action(body: BulkBody, current_user: dict = Depends(auth.require_role("admin"))):
+async def bulk_action(
+    body: BulkBody,
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_role("admin")),
+):
+    tenant = _resolve_tenant(company_slug, current_user)
     if body.action == "extend" and body.expiry is None:
         raise HTTPException(status_code=422, detail="expiry wajib untuk aksi extend.")
     if body.action == "reason_visibility" and body.reason_visible is None:
@@ -367,7 +405,7 @@ async def bulk_action(body: BulkBody, current_user: dict = Depends(auth.require_
             for gid in ids:
                 try:
                     with conn.transaction():  # per-item savepoint
-                        g = _lock_grant(conn, gid)
+                        g = _lock_grant(conn, gid, company_id=tenant["id"])
                         if body.action == "revoke":
                             entry = _do_revoke(conn, g, current_user, None)
                         elif body.action == "extend":
@@ -381,7 +419,7 @@ async def bulk_action(body: BulkBody, current_user: dict = Depends(auth.require_
     except Exception:
         logger.exception("bulk access grant action failed")
         raise HTTPException(status_code=500, detail="Internal server error")
-    _flush_audit(current_user, audits)
+    _flush_audit(current_user, audits, company_id=tenant["id"])
     for r in results:
         if r.get("ok"):
             if body.action == "revoke":
@@ -396,18 +434,24 @@ async def bulk_action(body: BulkBody, current_user: dict = Depends(auth.require_
 
 @router.post("/{grant_id}/revoke")
 async def revoke(grant_id: str = GrantId, body: Optional[RevokeBody] = None,
+                 company_slug: Optional[str] = Query(None),
                  current_user: dict = Depends(auth.require_role("admin"))):
+    tenant = _resolve_tenant(company_slug, current_user)
     note = (body.note.strip() if body and body.note else None)
-    _run_single(grant_id, current_user, lambda conn, g: _do_revoke(conn, g, current_user, note))
+    _run_single(grant_id, current_user, lambda conn, g: _do_revoke(conn, g, current_user, note),
+                company_id=tenant["id"])
     _notify_grant_change(grant_id, current_user, "warning", "access_revoked", "Akses dokumen dicabut", note)
     return {"id": grant_id, "status": "revoked"}
 
 
 @router.patch("/{grant_id}/expiry")
 async def set_expiry(body: ExpirySpec, grant_id: str = GrantId,
+                     company_slug: Optional[str] = Query(None),
                      current_user: dict = Depends(auth.require_role("admin"))):
+    tenant = _resolve_tenant(company_slug, current_user)
     spec = body.model_dump()
-    _run_single(grant_id, current_user, lambda conn, g: _do_expiry(conn, g, current_user, spec))
+    _run_single(grant_id, current_user, lambda conn, g: _do_expiry(conn, g, current_user, spec),
+                company_id=tenant["id"])
     _notify_grant_change(grant_id, current_user, "info", "access_updated", "Masa berlaku akses diperbarui")
     row = pg_service.query_one(
         f"SELECT {gp.iso_z('expires_at')} AS expires_at FROM access_grants WHERE id = %s", (grant_id,))
@@ -416,7 +460,9 @@ async def set_expiry(body: ExpirySpec, grant_id: str = GrantId,
 
 @router.patch("/{grant_id}/permission")
 async def set_permission(body: PermissionBody, grant_id: str = GrantId,
+                         company_slug: Optional[str] = Query(None),
                          current_user: dict = Depends(auth.require_role("admin"))):
+    tenant = _resolve_tenant(company_slug, current_user)
     def _apply(conn, g):
         _require_open(g)
         if g["permission"] == body.permission:
@@ -426,24 +472,29 @@ async def set_permission(body: PermissionBody, grant_id: str = GrantId,
                         old=g["permission"], new=body.permission)
         return ("UPDATE_ACCESS_PERMISSION",
                 _audit_text(g, f"permission: {g['permission']} -> {body.permission}"))
-    _run_single(grant_id, current_user, _apply)
+    _run_single(grant_id, current_user, _apply, company_id=tenant["id"])
     _notify_grant_change(grant_id, current_user, "info", "access_updated", f"Izin akses diubah ke {body.permission}")
     return {"id": grant_id, "permission": body.permission}
 
 
 @router.patch("/{grant_id}/reason-visibility")
 async def set_reason_visibility(body: VisibilityBody, grant_id: str = GrantId,
+                                company_slug: Optional[str] = Query(None),
                                 current_user: dict = Depends(auth.require_role("admin"))):
+    tenant = _resolve_tenant(company_slug, current_user)
     _run_single(grant_id, current_user,
-                lambda conn, g: _do_visibility(conn, g, current_user, body.reason_visible))
+                lambda conn, g: _do_visibility(conn, g, current_user, body.reason_visible),
+                company_id=tenant["id"])
     return {"id": grant_id, "reason_visible": body.reason_visible}
 
 
 @router.post("/{grant_id}/reveal-reason")
 async def reveal_reason(grant_id: str = GrantId,
+                        company_slug: Optional[str] = Query(None),
                         current_user: dict = Depends(auth.require_role("admin"))):
+    tenant = _resolve_tenant(company_slug, current_user)
     def _apply(conn, g):
         gp.record_event(conn, g, "reason_revealed", current_user)
         return ("REVEAL_GRANT_REASON", f"grant={g['id']}")
-    g, _ = _run_single(grant_id, current_user, _apply)
+    g, _ = _run_single(grant_id, current_user, _apply, company_id=tenant["id"])
     return {"reason": g.get("reason")}

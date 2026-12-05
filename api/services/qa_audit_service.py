@@ -102,6 +102,7 @@ def persist_chat_turn(
     primary_topic: Optional[str] = None,
     secondary_topics: Optional[list[dict]] = None,
     topic_source: Optional[str] = None,
+    company_id: Optional[str] = None,
 ) -> dict:
     """Persist a chat turn to chat_sessions/chat_messages and ai_qa_audit_logs.
 
@@ -173,6 +174,7 @@ def persist_chat_turn(
         primary_topic=primary_topic,
         secondary_topics=secondary_topics,
         topic_source=topic_source,
+        company_id=company_id,
     )
     return {
         "session_id": resolved_session_id,
@@ -185,6 +187,7 @@ def record_qa_audit(
     *,
     user: Optional[dict] = None,
     user_id: Optional[str] = None,
+    company_id: Optional[str] = None,
     flow_type: str,
     question_text: str,
     answer_text: str,
@@ -206,6 +209,18 @@ def record_qa_audit(
     if not uid:
         return None
 
+    resolved_company_id = company_id or (user or {}).get("company_id") or None
+    if resolved_company_id is None:
+        try:
+            u_row = pg_service.query_one(
+                "SELECT company_id FROM users WHERE id = %s",
+                (uid,),
+            )
+            if u_row:
+                resolved_company_id = u_row.get("company_id") or None
+        except Exception:
+            resolved_company_id = None
+
     sources_str = _serialize_sources(sources)
     sec_topics_str = _serialize_sources(secondary_topics) if secondary_topics is not None else None
     masked_question = mask_confidential_data(question_text or "")
@@ -213,18 +228,19 @@ def record_qa_audit(
         row = pg_service.query_one(
             """
             INSERT INTO ai_qa_audit_logs (
-                user_id, username_snapshot, flow_type,
+                user_id, username_snapshot, company_id, flow_type,
                 session_id, chat_message_id, workspace_id, report_id, doc_id,
                 question_text, answer_text, sources_json,
                 model_name, tokens_used, latency_ms,
                 primary_topic, secondary_topics, topic_source
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s::jsonb, %s)
             RETURNING id
             """,
             (
                 uid,
                 uname,
+                resolved_company_id,
                 flow_type,
                 session_id,
                 chat_message_id,
@@ -305,48 +321,53 @@ def _build_qa_audit_where(
     feedback: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    company_id: Optional[str] = None,
 ) -> tuple[str, list]:
     clauses = ["1=1"]
     params: list = []
 
+    if company_id:
+        clauses.append("q.company_id = %s")
+        params.append(company_id)
+
     if search and search.strip():
         like = f"%{search.strip()}%"
         clauses.append(
-            "(a.question_text ILIKE %s OR a.answer_text ILIKE %s "
-            "OR COALESCE(a.feedback_note, '') ILIKE %s "
-            "OR COALESCE(u.username, a.username_snapshot) ILIKE %s)"
+            "(q.question_text ILIKE %s OR q.answer_text ILIKE %s "
+            "OR COALESCE(q.feedback_note, '') ILIKE %s "
+            "OR COALESCE(u.username, q.username_snapshot) ILIKE %s)"
         )
         params.extend([like, like, like, like])
 
     if user_filter and user_filter.strip():
         uf = user_filter.strip()
         clauses.append(
-            "(a.user_id = %s OR COALESCE(u.username, a.username_snapshot) ILIKE %s)"
+            "(q.user_id = %s OR COALESCE(u.username, q.username_snapshot) ILIKE %s)"
         )
         params.extend([uf, f"%{uf}%"])
 
     if flow_type and flow_type.strip():
-        clauses.append("a.flow_type = %s")
+        clauses.append("q.flow_type = %s")
         params.append(flow_type.strip())
 
     if topic and topic.strip():
-        clauses.append("a.primary_topic = %s")
+        clauses.append("q.primary_topic = %s")
         params.append(topic.strip())
 
     if feedback and feedback.strip():
         fb = feedback.strip().lower()
         if fb == "none":
-            clauses.append("a.feedback IS NULL")
+            clauses.append("q.feedback IS NULL")
         elif fb in ("up", "down"):
-            clauses.append("a.feedback = %s")
+            clauses.append("q.feedback = %s")
             params.append(fb)
 
     if date_from and date_from.strip():
-        clauses.append("a.created_at >= %s::date")
+        clauses.append("q.created_at >= %s::date")
         params.append(date_from.strip())
 
     if date_to and date_to.strip():
-        clauses.append("a.created_at < (%s::date + INTERVAL '1 day')")
+        clauses.append("q.created_at < (%s::date + INTERVAL '1 day')")
         params.append(date_to.strip())
 
     return " AND ".join(clauses), params
@@ -363,6 +384,7 @@ def query_qa_audit_logs(
     feedback: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    company_id: Optional[str] = None,
 ) -> dict:
     """Query paginated Q&A audit logs for the admin-only audit tab."""
     where_sql, params = _build_qa_audit_where(
@@ -373,12 +395,13 @@ def query_qa_audit_logs(
         feedback=feedback,
         date_from=date_from,
         date_to=date_to,
+        company_id=company_id,
     )
     count_row = pg_service.query_one(
         f"""
         SELECT COUNT(*) AS cnt
-        FROM ai_qa_audit_logs a
-        LEFT JOIN users u ON u.id = a.user_id
+        FROM ai_qa_audit_logs q
+        LEFT JOIN users u ON u.id = q.user_id
         WHERE {where_sql}
         """,
         tuple(params),
@@ -389,45 +412,56 @@ def query_qa_audit_logs(
     rows = pg_service.query(
         f"""
         SELECT
-            a.id,
-            to_char(a.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
-            a.user_id,
-            COALESCE(NULLIF(u.username, ''), a.username_snapshot) AS username,
-            a.flow_type,
-            a.session_id,
-            a.chat_message_id,
-            a.workspace_id,
-            a.report_id,
-            a.doc_id,
-            a.question_text,
-            a.answer_text,
-            a.sources_json,
-            a.model_name,
-            a.tokens_used,
-            a.latency_ms,
-            a.feedback,
-            a.feedback_note,
-            to_char(a.feedback_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS feedback_at,
-            a.primary_topic,
-            a.secondary_topics,
-            a.topic_source
-        FROM ai_qa_audit_logs a
-        LEFT JOIN users u ON u.id = a.user_id
+            q.id,
+            to_char(q.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+            q.user_id,
+            COALESCE(NULLIF(u.username, ''), q.username_snapshot) AS username,
+            q.flow_type,
+            q.session_id,
+            q.chat_message_id,
+            q.workspace_id,
+            q.report_id,
+            q.doc_id,
+            q.question_text,
+            q.answer_text,
+            q.sources_json,
+            q.model_name,
+            q.tokens_used,
+            q.latency_ms,
+            q.feedback,
+            q.feedback_note,
+            to_char(q.feedback_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS feedback_at,
+            q.primary_topic,
+            q.secondary_topics,
+            q.topic_source
+        FROM ai_qa_audit_logs q
+        LEFT JOIN users u ON u.id = q.user_id
         WHERE {where_sql}
-        ORDER BY a.created_at DESC, a.id DESC
+        ORDER BY q.created_at DESC, q.id DESC
         LIMIT %s OFFSET %s
         """,
         tuple(params + [page_size, offset]),
     )
 
-    flow_rows = pg_service.query(
-        "SELECT DISTINCT flow_type FROM ai_qa_audit_logs ORDER BY flow_type"
-    )
+    if company_id:
+        flow_rows = pg_service.query(
+            "SELECT DISTINCT q.flow_type FROM ai_qa_audit_logs q "
+            "WHERE q.company_id = %s ORDER BY q.flow_type",
+            (company_id,),
+        )
+        topic_rows = pg_service.query(
+            "SELECT DISTINCT q.primary_topic FROM ai_qa_audit_logs q "
+            "WHERE q.primary_topic IS NOT NULL AND q.company_id = %s ORDER BY q.primary_topic",
+            (company_id,),
+        )
+    else:
+        flow_rows = pg_service.query(
+            "SELECT DISTINCT flow_type FROM ai_qa_audit_logs ORDER BY flow_type"
+        )
+        topic_rows = pg_service.query(
+            "SELECT DISTINCT primary_topic FROM ai_qa_audit_logs WHERE primary_topic IS NOT NULL ORDER BY primary_topic"
+        )
     flow_types = [r["flow_type"] for r in flow_rows]
-
-    topic_rows = pg_service.query(
-        "SELECT DISTINCT primary_topic FROM ai_qa_audit_logs WHERE primary_topic IS NOT NULL ORDER BY primary_topic"
-    )
     topics = [r["primary_topic"] for r in topic_rows]
 
     return {
@@ -449,6 +483,7 @@ def export_qa_audit_logs(
     feedback: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    company_id: Optional[str] = None,
     limit: int = 100_000,
 ) -> list[dict]:
     """Fetch filtered Q&A audit rows for CSV/JSON export."""
@@ -460,43 +495,48 @@ def export_qa_audit_logs(
         feedback=feedback,
         date_from=date_from,
         date_to=date_to,
+        company_id=company_id,
     )
     return pg_service.query(
         f"""
         SELECT
-            a.id,
-            to_char(a.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
-            a.user_id,
-            COALESCE(NULLIF(u.username, ''), a.username_snapshot) AS username,
-            a.flow_type,
-            a.session_id,
-            a.chat_message_id,
-            a.workspace_id,
-            a.report_id,
-            a.doc_id,
-            a.question_text,
-            a.answer_text,
-            a.sources_json,
-            a.model_name,
-            a.tokens_used,
-            a.latency_ms,
-            a.feedback,
-            a.feedback_note,
-            to_char(a.feedback_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS feedback_at,
-            a.primary_topic,
-            a.secondary_topics,
-            a.topic_source
-        FROM ai_qa_audit_logs a
-        LEFT JOIN users u ON u.id = a.user_id
+            q.id,
+            to_char(q.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+            q.user_id,
+            COALESCE(NULLIF(u.username, ''), q.username_snapshot) AS username,
+            q.flow_type,
+            q.session_id,
+            q.chat_message_id,
+            q.workspace_id,
+            q.report_id,
+            q.doc_id,
+            q.question_text,
+            q.answer_text,
+            q.sources_json,
+            q.model_name,
+            q.tokens_used,
+            q.latency_ms,
+            q.feedback,
+            q.feedback_note,
+            to_char(q.feedback_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS feedback_at,
+            q.primary_topic,
+            q.secondary_topics,
+            q.topic_source
+        FROM ai_qa_audit_logs q
+        LEFT JOIN users u ON u.id = q.user_id
         WHERE {where_sql}
-        ORDER BY a.created_at DESC, a.id DESC
+        ORDER BY q.created_at DESC, q.id DESC
         LIMIT %s
         """,
         tuple(params + [limit]),
     )
 
 
-def get_qa_analytics(period: str = "30d", min_rated: int = 3) -> dict:
+def get_qa_analytics(
+    period: str = "30d",
+    min_rated: int = 3,
+    company_id: Optional[str] = None,
+) -> dict:
     """Compute admin Q&A analytics:
     1. Most asked questions ranked by primary_topic (with up to 3 sample questions per topic)
     2. Trend per period (7d daily, 30d daily, 90d weekly) broken down by primary_topic
@@ -509,42 +549,44 @@ def get_qa_analytics(period: str = "30d", min_rated: int = 3) -> dict:
     days_map = {"7d": 7, "30d": 30, "90d": 90}
     days = days_map[period_clean]
     trunc_unit = "week" if period_clean == "90d" else "day"
+    company_clause = " AND q.company_id = %s" if company_id else ""
+    base_params: tuple = (str(days), company_id) if company_id else (str(days),)
 
     # 1. Most asked questions ranked by primary_topic
     topic_counts = pg_service.query(
-        """
+        f"""
         SELECT
-            COALESCE(NULLIF(primary_topic, ''), 'Umum') AS topic,
+            COALESCE(NULLIF(q.primary_topic, ''), 'Umum') AS topic,
             COUNT(*) AS total_questions
-        FROM ai_qa_audit_logs
-        WHERE created_at >= now() - (%s || ' days')::interval
+        FROM ai_qa_audit_logs q
+        WHERE q.created_at >= now() - (%s || ' days')::interval{company_clause}
         GROUP BY 1
         ORDER BY total_questions DESC, topic ASC
         """,
-        (str(days),),
+        base_params,
     )
 
     sample_rows = pg_service.query(
-        """
+        f"""
         SELECT topic, question_text, created_at, feedback
         FROM (
             SELECT
-                COALESCE(NULLIF(primary_topic, ''), 'Umum') AS topic,
-                question_text,
-                to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
-                feedback,
+                COALESCE(NULLIF(q.primary_topic, ''), 'Umum') AS topic,
+                q.question_text,
+                to_char(q.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
+                q.feedback,
                 ROW_NUMBER() OVER (
-                    PARTITION BY COALESCE(NULLIF(primary_topic, ''), 'Umum')
-                    ORDER BY created_at DESC, id DESC
+                    PARTITION BY COALESCE(NULLIF(q.primary_topic, ''), 'Umum')
+                    ORDER BY q.created_at DESC, q.id DESC
                 ) AS rn
-            FROM ai_qa_audit_logs
-            WHERE created_at >= now() - (%s || ' days')::interval
-              AND COALESCE(TRIM(question_text), '') <> ''
+            FROM ai_qa_audit_logs q
+            WHERE q.created_at >= now() - (%s || ' days')::interval{company_clause}
+              AND COALESCE(TRIM(q.question_text), '') <> ''
         ) sub
         WHERE rn <= 3
         ORDER BY topic ASC, rn ASC
         """,
-        (str(days),),
+        base_params,
     )
 
     samples_by_topic: dict[str, list[dict]] = {}
@@ -568,15 +610,15 @@ def get_qa_analytics(period: str = "30d", min_rated: int = 3) -> dict:
     trend_rows = pg_service.query(
         f"""
         SELECT
-            to_char(date_trunc('{trunc_unit}', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS bucket,
-            COALESCE(NULLIF(primary_topic, ''), 'Umum') AS topic,
+            to_char(date_trunc('{trunc_unit}', q.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS bucket,
+            COALESCE(NULLIF(q.primary_topic, ''), 'Umum') AS topic,
             COUNT(*) AS cnt
-        FROM ai_qa_audit_logs
-        WHERE created_at >= now() - (%s || ' days')::interval
+        FROM ai_qa_audit_logs q
+        WHERE q.created_at >= now() - (%s || ' days')::interval{company_clause}
         GROUP BY 1, 2
         ORDER BY 1 ASC, 2 ASC
         """,
-        (str(days),),
+        base_params,
     )
 
     buckets_map: dict[str, dict] = {}
@@ -596,18 +638,18 @@ def get_qa_analytics(period: str = "30d", min_rated: int = 3) -> dict:
 
     # 3. Topic satisfaction ranking (lowest to highest, NULL excluded, min_rated threshold)
     sat_rows = pg_service.query(
-        """
+        f"""
         SELECT
-            COALESCE(NULLIF(primary_topic, ''), 'Umum') AS topic,
+            COALESCE(NULLIF(q.primary_topic, ''), 'Umum') AS topic,
             COUNT(*) AS total_questions,
-            COUNT(*) FILTER (WHERE feedback = 'up') AS up_count,
-            COUNT(*) FILTER (WHERE feedback = 'down') AS down_count,
-            COUNT(*) FILTER (WHERE feedback IS NULL) AS unrated_count
-        FROM ai_qa_audit_logs
-        WHERE created_at >= now() - (%s || ' days')::interval
+            COUNT(*) FILTER (WHERE q.feedback = 'up') AS up_count,
+            COUNT(*) FILTER (WHERE q.feedback = 'down') AS down_count,
+            COUNT(*) FILTER (WHERE q.feedback IS NULL) AS unrated_count
+        FROM ai_qa_audit_logs q
+        WHERE q.created_at >= now() - (%s || ' days')::interval{company_clause}
         GROUP BY 1
         """,
-        (str(days),),
+        base_params,
     )
 
     satisfaction_ranking = []

@@ -61,7 +61,13 @@ def test_traceability_endpoint_and_export_rbac():
     assert client.get("/api/admin/traceability/rep-1").status_code == 403
 
     # Authorized admin -> 200 JSON + CSV
-    app.dependency_overrides[auth.get_current_user] = lambda: {"id": "adm-1", "role": "admin"}
+    app.dependency_overrides[auth.get_current_user] = lambda: {
+        "id": "adm-1",
+        "role": "admin",
+        "company_id": "comp_1",
+        "company_slug": "comp-1",
+        "company_name": "Comp 1",
+    }
 
     def fake_query(sql, params=None):
         if "ai_qa_audit_logs" in sql:
@@ -80,7 +86,10 @@ def test_traceability_endpoint_and_export_rbac():
             return [{"id": 5, "timestamp": "2026-12-02T00:00:00Z", "user_id": "u-1", "action_type": "DRAFT_VERSION_CREATED", "resource_id": "rep-1", "details": "v1"}]
         return []
 
-    with patch("routers.admin.pg_service.query", side_effect=fake_query):
+    with (
+        patch("routers.admin.pg_service.query_one", return_value={"company_id": "comp_1"}),
+        patch("routers.admin.pg_service.query", side_effect=fake_query),
+    ):
         r_json = client.get("/api/admin/traceability/rep-1")
         assert r_json.status_code == 200
         body = r_json.json()
