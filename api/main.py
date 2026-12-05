@@ -35,7 +35,7 @@ import auth
 import history
 import internal_docs
 import templates
-from routers import admin, admin_access_grants, engineer
+from routers import admin, admin_access_grants, engineer, platform_companies
 from routers import chat, chat_attachments, repository, knowledge_graph
 from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso, public_demo, summary_reports, inspection_sheets, sop_studio, policy_analysis
 from routers.notification import router as notification_router
@@ -160,6 +160,7 @@ app.include_router(templates.router, prefix="/api", tags=["templates"])
 app.include_router(admin.router)
 app.include_router(admin_access_grants.router)
 app.include_router(engineer.router)
+app.include_router(platform_companies.router)
 app.include_router(chat.router)
 app.include_router(chat_attachments.router)
 app.include_router(repository.router)
