@@ -13,7 +13,7 @@ from psycopg import errors as pg_errors
 import bcrypt
 import jwt
 
-from services import pg_service, tenant_service
+from services import invite_service, pg_service, tenant_service
 from services.db_service import log_audit
 from services.request_meta import get_client_ip, get_user_agent, sanitize_username
 
@@ -1016,6 +1016,107 @@ def get_account_activity(request: Request, limit: int = 5, offset: int = 0, curr
             "user_agent": get_user_agent(request),
             "sso_provider": user_row.get("sso_provider") or "",
             "last_login_at": last_login.isoformat() if hasattr(last_login, "isoformat") else last_login,
+        },
+    }
+
+
+class AcceptInviteRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+    username: str
+    password: str
+    display_name: Optional[str] = None
+
+    @field_validator("username")
+    @classmethod
+    def username_charset(cls, v: str) -> str:
+        if not USERNAME_PATTERN.fullmatch(v):
+            raise ValueError(
+                "Username must be 3-64 characters: letters, numbers, '.', '_' or '-', "
+                "starting with a letter or number")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def password_must_have_symbol_and_number(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+
+@router.get("/invite/{token}")
+def get_invite_details(token: str):
+    """Return public metadata for a valid, unaccepted, unrevoked, unexpired invite."""
+    row = invite_service.get_valid_invitation(token)
+    return invite_service.serialize_public_invitation(row)
+
+
+@router.post("/accept-invite")
+def accept_invite(data: AcceptInviteRequest, request: Request):
+    """Validate an invite token, create a verified company-scoped user, and issue a JWT."""
+    invite = invite_service.get_valid_invitation(data.token)
+    email = invite["email"].strip().lower()
+
+    if pg_service.query_one("SELECT id FROM users WHERE lower(username) = lower(%s)", (data.username,)):
+        raise HTTPException(status_code=400, detail="Username already registered")
+    if pg_service.query_one("SELECT id FROM users WHERE LOWER(email) = %s", (email,)):
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    user_id = str(uuid.uuid4())
+    hashed_password = get_password_hash(data.password)
+    role = (invite["role"] or "pengguna").strip().lower()
+    company_id = invite["company_id"]
+    company_slug = invite.get("company_slug")
+    company_name = invite.get("company_name")
+    cleaned_display_name = (data.display_name or "").strip()[:120] or None
+
+    try:
+        pg_service.execute(
+            "INSERT INTO users (id, username, password_hash, email, role, company_id, email_verified, display_name) "
+            "VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s)",
+            (user_id, data.username, hashed_password, email, role, company_id, cleaned_display_name),
+        )
+    except pg_errors.UniqueViolation as e:
+        constraint = (getattr(getattr(e, "diag", None), "constraint_name", None) or "").lower()
+        if "email" in constraint:
+            raise HTTPException(status_code=400, detail="Email already registered")
+        raise HTTPException(status_code=400, detail="Username already registered")
+
+    pg_service.execute(
+        "UPDATE company_invitations SET accepted_at = NOW() "
+        "WHERE id = %s AND accepted_at IS NULL",
+        (invite["id"],),
+    )
+
+    log_audit(
+        user_id,
+        "ACCEPT_INVITE",
+        invite["id"],
+        f'username={data.username} email={email} role={role} ip={get_client_ip(request)} ua="{get_user_agent(request)}"',
+        company_id=company_id,
+    )
+
+    access_token = create_access_token(
+        data={
+            "sub": user_id,
+            "username": data.username,
+            "email": email,
+            "role": role,
+            "company_id": company_id,
+            "tv": 0,
+        },
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": user_id,
+            "username": data.username,
+            "email": email,
+            "role": role,
+            "display_name": cleaned_display_name,
+            "email_verified": True,
+            "company_id": company_id,
+            "company_slug": company_slug,
+            "company_name": company_name,
         },
     }
 

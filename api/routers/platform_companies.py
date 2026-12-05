@@ -10,7 +10,7 @@ from psycopg import errors as pg_errors
 from pydantic import BaseModel, Field, field_validator
 
 import auth
-from services import pg_service
+from services import invite_service, pg_service
 from services.db_service import log_audit
 
 router = APIRouter(prefix="/api/platform/companies", tags=["platform-companies"])
@@ -208,3 +208,31 @@ def update_company(
         f"slug={updated['slug']} is_active={updated['is_active']}",
     )
     return {"company": _serialize_company(updated)}
+
+
+class InviteAdminRequest(BaseModel):
+    email: str
+
+
+@router.post("/{company_id}/invite-admin")
+def invite_company_admin(
+    company_id: str,
+    body: InviteAdminRequest,
+    current_user: dict = Depends(auth.require_exact_role("super_admin")),
+):
+    """Invite an initial or additional admin for a tenant company."""
+    company = pg_service.query_one(
+        "SELECT id, name, slug, is_active FROM companies WHERE id = %s LIMIT 1",
+        (company_id,),
+    )
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    return invite_service.create_invitation(
+        company_id=company["id"],
+        company_name=company["name"],
+        email=body.email,
+        role="admin",
+        invited_by=current_user["id"],
+        actor_level=7,
+        inviter_name=current_user.get("username") or "",
+    )

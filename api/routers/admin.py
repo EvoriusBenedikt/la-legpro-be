@@ -9,7 +9,7 @@ from typing import Optional
 from pydantic import BaseModel
 from psycopg import errors as pg_errors
 import auth
-from services import pg_service, tenant_service
+from services import invite_service, pg_service, tenant_service
 from services.db_service import log_audit
 from services.grant_policy import (AUDIT_DETAILS_SEARCH_SQL, active_grant_sql,
                                    redact_audit_details)
@@ -327,6 +327,52 @@ async def admin_export_users(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="users-{stamp}.csv"'},
     )
+
+
+class InviteCreate(BaseModel):
+    email: str
+    role: str = "pengguna"
+
+
+@router.post("/users/invite")
+async def admin_invite_user(
+    req: InviteCreate,
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """Invite a user into the resolved tenant company with a role below the actor."""
+    tenant = _resolve_tenant(company_slug, current_user)
+    actor_level = auth.get_role_level(current_user.get("role", "pengguna"))
+    return invite_service.create_invitation(
+        company_id=tenant["id"],
+        company_name=tenant["name"],
+        email=req.email,
+        role=req.role,
+        invited_by=current_user["id"],
+        actor_level=actor_level,
+        inviter_name=current_user.get("username") or "",
+    )
+
+
+@router.get("/users/invitations")
+async def admin_list_invitations(
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """List pending (unaccepted, unrevoked) invitations for the active tenant."""
+    tenant = _resolve_tenant(company_slug, current_user)
+    return {"invitations": invite_service.list_pending_invitations(tenant["id"])}
+
+
+@router.post("/users/invitations/{invite_id}/revoke")
+async def admin_revoke_invitation(
+    invite_id: str,
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """Revoke a pending invitation scoped to the active tenant."""
+    tenant = _resolve_tenant(company_slug, current_user)
+    return invite_service.revoke_invitation(invite_id, tenant["id"], current_user["id"])
 
 @router.get("/users/{user_id}")
 async def admin_get_user(user_id: str,
