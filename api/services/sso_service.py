@@ -22,7 +22,7 @@ import jwt
 import requests
 from fastapi import HTTPException
 
-from services import pg_service
+from services import pg_service, tenant_service
 from services.db_service import log_audit
 
 # ── Thread-safe in-memory TTL stores ──────────────────────────────────────────
@@ -328,16 +328,22 @@ def provision_or_link_sso_user(
 
     # 1. Exact SSO identity match
     row = pg_service.query_one(
-        "SELECT id, username, email, role, is_active, token_version, display_name "
-        "FROM users WHERE sso_provider = %s AND sso_sub = %s LIMIT 1",
+        "SELECT u.id, u.username, u.email, u.role, u.is_active, u.token_version, u.display_name, "
+        "       u.company_id, c.slug AS company_slug, c.name AS company_name "
+        "FROM users u "
+        "LEFT JOIN companies c ON c.id = u.company_id "
+        "WHERE u.sso_provider = %s AND u.sso_sub = %s LIMIT 1",
         (provider, sub),
     )
 
     # 2. Auto-link existing local account with same verified email
     if row is None and email_verified:
         existing = pg_service.query_one(
-            "SELECT id, username, email, role, is_active, token_version, display_name "
-            "FROM users WHERE lower(email) = lower(%s) ORDER BY created_at ASC LIMIT 1",
+            "SELECT u.id, u.username, u.email, u.role, u.is_active, u.token_version, u.display_name, "
+            "       u.company_id, c.slug AS company_slug, c.name AS company_name "
+            "FROM users u "
+            "LEFT JOIN companies c ON c.id = u.company_id "
+            "WHERE lower(u.email) = lower(%s) ORDER BY u.created_at ASC LIMIT 1",
             (clean_email,),
         )
         if existing is not None:
@@ -352,18 +358,24 @@ def provision_or_link_sso_user(
 
     # 3. Just-In-Time (JIT) auto-provisioning
     if row is None:
+        company = tenant_service.resolve_company_for_email(clean_email)
+        company_id = company["id"] if company else None
         new_id = str(uuid.uuid4())
         base_username = clean_email.split("@", 1)[0]
         username = _dedupe_username(base_username)
-        initial_role = map_initial_role(claims, cfg["role_claim"], cfg["role_map"])
+        initial_role = (
+            map_initial_role(claims, cfg["role_claim"], cfg["role_map"])
+            if company is not None
+            else "pengguna"
+        )
         # Unguessable random password hash so local password login never matches
         sentinel_hash = auth.get_password_hash(secrets.token_urlsafe(32))
         pg_service.execute(
             "INSERT INTO users (id, username, email, password_hash, role, is_active, "
-            "token_version, display_name, sso_provider, sso_sub, role_source) "
-            "VALUES (%s, %s, %s, %s, %s, TRUE, 0, %s, %s, %s, 'sso')",
+            "token_version, display_name, sso_provider, sso_sub, role_source, company_id) "
+            "VALUES (%s, %s, %s, %s, %s, TRUE, 0, %s, %s, %s, 'sso', %s)",
             (new_id, username, clean_email, sentinel_hash, initial_role,
-             display_name or username, provider, sub),
+             display_name or username, provider, sub, company_id),
         )
         row = {
             "id": new_id,
@@ -373,6 +385,9 @@ def provision_or_link_sso_user(
             "is_active": True,
             "token_version": 0,
             "display_name": display_name or username,
+            "company_id": company_id,
+            "company_slug": company["slug"] if company else None,
+            "company_name": company["name"] if company else None,
         }
         log_audit(new_id, "SSO_JIT_PROVISIONED", username, f"provider={provider} role={initial_role} {audit_ctx}")
 
@@ -396,6 +411,7 @@ def provision_or_link_sso_user(
             "username": row["username"],
             "email": row["email"],
             "role": role,
+            "company_id": row.get("company_id"),
             "tv": row["token_version"],
         },
         expires_delta=timedelta(minutes=auth.ACCESS_TOKEN_EXPIRE_MINUTES),
@@ -409,5 +425,8 @@ def provision_or_link_sso_user(
             "email": row["email"],
             "role": role,
             "display_name": row.get("display_name") or display_name or row["username"],
+            "company_id": row.get("company_id"),
+            "company_slug": row.get("company_slug"),
+            "company_name": row.get("company_name"),
         },
     }

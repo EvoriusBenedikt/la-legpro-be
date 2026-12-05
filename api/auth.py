@@ -13,7 +13,7 @@ from psycopg import errors as pg_errors
 import bcrypt
 import jwt
 
-from services import pg_service
+from services import pg_service, tenant_service
 from services.db_service import log_audit
 from services.request_meta import get_client_ip, get_user_agent, sanitize_username
 
@@ -166,7 +166,10 @@ async def get_current_user(request: Request,
             "id": user_id,
             "username": payload.get("username"),
             "email": payload.get("email"),
-            "role": payload.get("role", "pengguna")
+            "role": payload.get("role", "pengguna"),
+            "company_id": payload.get("company_id"),
+            "company_slug": payload.get("company_slug"),
+            "company_name": payload.get("company_name"),
         }
         # Live account check (migration 007 + admin user management,
         # 2026-10-06): the JWT lives 24 h, but role changes and deactivation
@@ -182,7 +185,12 @@ async def get_current_user(request: Request,
         # deploy) counts as version 0 and stays valid until a bump or expiry.
         try:
             acct = pg_service.query_one(
-                "SELECT role, is_active, token_version FROM users WHERE id = %s", (user_id,)
+                "SELECT u.role, u.is_active, u.token_version, u.company_id, "
+                "       c.slug AS company_slug, c.name AS company_name "
+                "FROM users u "
+                "LEFT JOIN companies c ON c.id = u.company_id "
+                "WHERE u.id = %s",
+                (user_id,),
             )
             if acct is None or not acct["is_active"]:
                 raise HTTPException(status_code=401, detail="Account deactivated or no longer exists")
@@ -193,6 +201,9 @@ async def get_current_user(request: Request,
             if token_tv != acct["token_version"]:
                 raise HTTPException(status_code=401, detail="Session is no longer valid. Please sign in again.")
             user_data["role"] = acct["role"] or user_data["role"]
+            user_data["company_id"] = acct.get("company_id")
+            user_data["company_slug"] = acct.get("company_slug")
+            user_data["company_name"] = acct.get("company_name")
         except HTTPException:
             raise
         except Exception:
@@ -460,6 +471,11 @@ def register(user: UserCreate, request: Request):
     if pg_service.query_one("SELECT id FROM users WHERE LOWER(email) = %s", (email,)):
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    company = tenant_service.resolve_company_for_email(email)
+    company_id = company["id"] if company else None
+    company_slug = company["slug"] if company else None
+    company_name = company["name"] if company else None
+
     user_id = str(uuid.uuid4())
     hashed_password = get_password_hash(user.password)
 
@@ -467,8 +483,9 @@ def register(user: UserCreate, request: Request):
     # indexes then reject the loser. Turn that into the same clean 400.
     try:
         pg_service.execute(
-            "INSERT INTO users (id, username, password_hash, email, role) VALUES (%s, %s, %s, %s, %s)",
-            (user_id, user.username, hashed_password, email, "pengguna")
+            "INSERT INTO users (id, username, password_hash, email, role, company_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (user_id, user.username, hashed_password, email, "pengguna", company_id)
         )
     except pg_errors.UniqueViolation as e:
         constraint = (getattr(getattr(e, "diag", None), "constraint_name", None) or "").lower()
@@ -480,10 +497,29 @@ def register(user: UserCreate, request: Request):
               f'ip={get_client_ip(request)} ua="{get_user_agent(request)}"')
 
     access_token = create_access_token(
-        data={"sub": user_id, "username": user.username, "email": email, "role": "pengguna", "tv": 0},
+        data={
+            "sub": user_id,
+            "username": user.username,
+            "email": email,
+            "role": "pengguna",
+            "company_id": company_id,
+            "tv": 0,
+        },
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    return {"access_token": access_token, "token_type": "bearer", "user": {"id": user_id, "username": user.username, "email": email, "role": "pengguna"}}
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": user_id,
+            "username": user.username,
+            "email": email,
+            "role": "pengguna",
+            "company_id": company_id,
+            "company_slug": company_slug,
+            "company_name": company_name,
+        },
+    }
 
 @router.post("/login")
 def login(user: UserLogin, request: Request):
@@ -501,11 +537,14 @@ def login(user: UserLogin, request: Request):
     # Case-insensitive lookup; if legacy case-variant duplicates exist the
     # exact-case match wins, else the oldest account.
     row = pg_service.query_one(
-        "SELECT id, username, password_hash, email, role, is_active, token_version, "
-        "       (locked_until IS NOT NULL AND locked_until > now()) AS is_locked, "
-        "       GREATEST(1, COALESCE(CEIL(EXTRACT(EPOCH FROM (locked_until - now())))::int, 1)) AS retry_after "
-        "FROM users WHERE lower(username) = lower(%s) "
-        "ORDER BY (username = %s) DESC, created_at ASC LIMIT 1",
+        "SELECT u.id, u.username, u.password_hash, u.email, u.role, u.is_active, u.token_version, "
+        "       u.company_id, c.slug AS company_slug, c.name AS company_name, "
+        "       (u.locked_until IS NOT NULL AND u.locked_until > now()) AS is_locked, "
+        "       GREATEST(1, COALESCE(CEIL(EXTRACT(EPOCH FROM (u.locked_until - now())))::int, 1)) AS retry_after "
+        "FROM users u "
+        "LEFT JOIN companies c ON c.id = u.company_id "
+        "WHERE lower(u.username) = lower(%s) "
+        "ORDER BY (u.username = %s) DESC, u.created_at ASC LIMIT 1",
         (user.username, user.username)
     )
     attempt = None
@@ -547,6 +586,9 @@ def login(user: UserLogin, request: Request):
         raise HTTPException(status_code=403, detail="Account deactivated. Contact your administrator.")
 
     role = row["role"] or "pengguna"
+    company_id = row.get("company_id")
+    company_slug = row.get("company_slug")
+    company_name = row.get("company_name")
 
     # Success: clear lockout state and stamp last_login (migration 010).
     _reset_user_counters(row["id"], stamp_login=True)
@@ -554,10 +596,22 @@ def login(user: UserLogin, request: Request):
 
     access_token = create_access_token(
         data={"sub": row["id"], "username": row["username"], "email": row["email"], "role": role,
-              "tv": row["token_version"]},
+              "company_id": company_id, "tv": row["token_version"]},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    return {"access_token": access_token, "token_type": "bearer", "user": {"id": row["id"], "username": row["username"], "email": row["email"], "role": role}}
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": row["id"],
+            "username": row["username"],
+            "email": row["email"],
+            "role": role,
+            "company_id": company_id,
+            "company_slug": company_slug,
+            "company_name": company_name,
+        },
+    }
 
 @router.post("/change-password")
 def change_password(data: PasswordChange, request: Request,
@@ -582,7 +636,7 @@ def change_password(data: PasswordChange, request: Request,
               f'ip={get_client_ip(request)} ua="{get_user_agent(request)}"')
     access_token = create_access_token(
         data={"sub": current_user["id"], "username": updated["username"], "email": updated["email"],
-              "role": role, "tv": updated["token_version"]},
+              "role": role, "company_id": current_user.get("company_id"), "tv": updated["token_version"]},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     return {
@@ -590,12 +644,20 @@ def change_password(data: PasswordChange, request: Request,
         "access_token": access_token,
         "token_type": "bearer",
         "user": {"id": current_user["id"], "username": updated["username"],
-                 "email": updated["email"], "role": role},
+                 "email": updated["email"], "role": role,
+                 "company_id": current_user.get("company_id"),
+                 "company_slug": current_user.get("company_slug"),
+                 "company_name": current_user.get("company_name")},
     }
 
 @router.get("/me")
 def read_users_me(current_user: dict = Depends(get_current_user)):
-    return current_user
+    return {
+        **current_user,
+        "company_id": current_user.get("company_id"),
+        "company_slug": current_user.get("company_slug"),
+        "company_name": current_user.get("company_name"),
+    }
 
 @router.get("/users")
 def get_users(current_user: dict = Depends(get_current_user)):
