@@ -202,8 +202,9 @@ def test_send_invite_email_handles_unconfigured_sent_and_smtp_errors(monkeypatch
     monkeypatch.delenv("SMTP_PASS", raising=False)
     assert email_service.send_invite_email("u@acme.co.id", "Acme", "Manajer", "https://app/accept-invite?token=abc", "Admin") is False
 
-    # 2. Configured -> sends HTML email via SMTP and returns True
+    # 2. Configured -> sends HTML email via SMTP context manager and returns True
     sent_messages: list[tuple[str, str, str]] = []
+    smtp_instances: list = []
 
     class FakeSMTP:
         def __init__(self, host, port):
@@ -212,6 +213,17 @@ def test_send_invite_email_handles_unconfigured_sent_and_smtp_errors(monkeypatch
             self.started_tls = False
             self.logged_in = None
             self.closed = False
+            self.exited = False
+            self.fail_on_sendmail = False
+            smtp_instances.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            self.exited = True
+            self.quit()
+            return False
 
         def starttls(self):
             self.started_tls = True
@@ -220,6 +232,8 @@ def test_send_invite_email_handles_unconfigured_sent_and_smtp_errors(monkeypatch
             self.logged_in = (user, password)
 
         def sendmail(self, from_addr, to_addr, msg):
+            if self.fail_on_sendmail:
+                raise smtplib.SMTPException("send failed")
             sent_messages.append((from_addr, to_addr, msg))
 
         def quit(self):
@@ -238,6 +252,8 @@ def test_send_invite_email_handles_unconfigured_sent_and_smtp_errors(monkeypatch
     )
     assert ok is True
     assert len(sent_messages) == 1
+    assert smtp_instances[-1].exited is True
+    assert smtp_instances[-1].closed is True
     from_addr, to_addr, raw_msg = sent_messages[0]
     assert from_addr == "noreply@legpro.test"
     assert to_addr == "bob@acme.co.id"
@@ -251,7 +267,18 @@ def test_send_invite_email_handles_unconfigured_sent_and_smtp_errors(monkeypatch
     assert "https://app.legpro.test/accept-invite?token=tok123" in html_parts[0]
     assert "Acme &lt;Corp&gt;" in html_parts[0]
 
-    # 3. SMTP failure -> returns False gracefully
+    # 3. SMTP failure during sendmail closes socket via context manager and returns False
+    class FailingSendSMTP(FakeSMTP):
+        def __init__(self, host, port):
+            super().__init__(host, port)
+            self.fail_on_sendmail = True
+
+    monkeypatch.setattr(smtplib, "SMTP", FailingSendSMTP)
+    assert email_service.send_invite_email("bob@acme.co.id", "Acme", "Manajer", "https://app/accept-invite?token=tok123") is False
+    assert smtp_instances[-1].exited is True
+    assert smtp_instances[-1].closed is True
+
+    # 4. SMTP connection failure -> returns False gracefully
     class BrokenSMTP:
         def __init__(self, host, port):
             raise ConnectionRefusedError("smtp down")
@@ -538,19 +565,64 @@ def test_accept_invite_validates_fields_and_duplicates(monkeypatch):
     r_dup_e = client.post("/api/auth/accept-invite", json={"token": raw, "username": "alice_1", "password": "Str0ng!Passw0rd"})
     assert r_dup_e.status_code == 400
 
-    # UniqueViolation race -> 400
+    # UniqueViolation race inside transaction -> rolls back and returns 400
     monkeypatch.setattr(
         auth.pg_service,
         "query_one",
         lambda sql, params=None: inv_row if "FROM company_invitations" in sql else None,
     )
 
-    def raise_unique(sql, params=None):
-        raise pg_errors.UniqueViolation("duplicate key")
+    tx_events: list[str] = []
 
-    monkeypatch.setattr(auth.pg_service, "execute", raise_unique)
+    class _RaceConn:
+        def __enter__(self):
+            tx_events.append("enter")
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            tx_events.append("rollback" if exc_type else "commit")
+            return False
+
+        def execute(self, sql, params=None):
+            if sql.startswith("UPDATE company_invitations"):
+                class _Cur:
+                    def fetchone(self_cur):
+                        return {"id": inv_row["id"]}
+                return _Cur()
+            if sql.startswith("INSERT INTO users"):
+                raise pg_errors.UniqueViolation("duplicate key")
+            raise AssertionError(f"Unexpected SQL: {sql}")
+
+    monkeypatch.setattr(auth.pg_service, "get_conn", lambda: _RaceConn())
     r_race = client.post("/api/auth/accept-invite", json={"token": raw, "username": "alice_1", "password": "Str0ng!Passw0rd"})
     assert r_race.status_code == 400
+    assert tx_events == ["enter", "rollback"]
+
+    # Concurrent claim race: UPDATE ... RETURNING id finds 0 rows -> 410 and no user INSERT
+    claim_events: list[tuple[str, tuple | None]] = []
+
+    class _ClaimLostConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            claim_events.append(("rollback" if exc_type else "commit", None))
+            return False
+
+        def execute(self, sql, params=None):
+            claim_events.append((sql, params))
+            if sql.startswith("UPDATE company_invitations"):
+                class _Cur:
+                    def fetchone(self_cur):
+                        return None
+                return _Cur()
+            raise AssertionError(f"Should not execute after lost claim: {sql}")
+
+    monkeypatch.setattr(auth.pg_service, "get_conn", lambda: _ClaimLostConn())
+    r_lost = client.post("/api/auth/accept-invite", json={"token": raw, "username": "alice_1", "password": "Str0ng!Passw0rd"})
+    assert r_lost.status_code == 410
+    assert any("rollback" == ev for ev, _ in claim_events)
+    assert not any(sql.startswith("INSERT INTO users") for sql, _ in claim_events)
 
 
 def test_accept_invite_creates_verified_user_marks_accepted_and_returns_jwt(monkeypatch):
@@ -558,7 +630,7 @@ def test_accept_invite_creates_verified_user_marks_accepted_and_returns_jwt(monk
     now = datetime.now(timezone.utc)
     raw = "accept-me-token"
     expected_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    executed: list[tuple[str, tuple | None]] = []
+    tx_log: list[tuple[str, tuple | None]] = []
     audits: list[tuple] = []
 
     inv_row = {
@@ -578,13 +650,27 @@ def test_accept_invite_creates_verified_user_marks_accepted_and_returns_jwt(monk
             return inv_row
         return None
 
-    def fake_execute(sql, params=None):
-        executed.append((sql, params))
-        return 1
+    class _TxConn:
+        def __enter__(self):
+            tx_log.append(("enter", None))
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            tx_log.append(("rollback" if exc_type else "commit", None))
+            return False
+
+        def execute(self, sql, params=None):
+            tx_log.append((sql, params))
+
+            class _Cur:
+                def fetchone(self_cur):
+                    return {"id": "inv_99"}
+
+            return _Cur()
 
     monkeypatch.setattr(invite_service.pg_service, "query_one", fake_query_one)
     monkeypatch.setattr(auth.pg_service, "query_one", fake_query_one)
-    monkeypatch.setattr(auth.pg_service, "execute", fake_execute)
+    monkeypatch.setattr(auth.pg_service, "get_conn", lambda: _TxConn())
     monkeypatch.setattr(auth, "log_audit", lambda *args, **kwargs: audits.append((args, kwargs)))
 
     res = client.post(
@@ -616,7 +702,9 @@ def test_accept_invite_creates_verified_user_marks_accepted_and_returns_jwt(monk
     assert claims["role"] == "direktur"
     assert claims["company_id"] == "comp_acme"
 
-    insert_sql, insert_params = next((s, p) for s, p in executed if s.startswith("INSERT INTO users"))
+    assert tx_log[0][0] == "enter"
+    assert tx_log[-1][0] == "commit"
+    insert_sql, insert_params = next((s, p) for s, p in tx_log if s.startswith("INSERT INTO users"))
     assert "company_id" in insert_sql
     assert "email_verified" in insert_sql
     assert "TRUE" in insert_sql
@@ -625,8 +713,13 @@ def test_accept_invite_creates_verified_user_marks_accepted_and_returns_jwt(monk
     assert "Dina Legal" in insert_params
 
     assert any(
-        s.startswith("UPDATE company_invitations SET accepted_at = NOW()") and p == ("inv_99",)
-        for s, p in executed
+        "UPDATE company_invitations SET accepted_at = NOW()" in s
+        and "accepted_at IS NULL" in s
+        and "revoked_at IS NULL" in s
+        and "expires_at > NOW()" in s
+        and "RETURNING id" in s
+        and p == ("inv_99",)
+        for s, p in tx_log
     )
     assert len(audits) == 1
     assert audits[0][0][1] == "ACCEPT_INVITE"

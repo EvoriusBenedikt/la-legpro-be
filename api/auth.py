@@ -1068,22 +1068,29 @@ def accept_invite(data: AcceptInviteRequest, request: Request):
     cleaned_display_name = (data.display_name or "").strip()[:120] or None
 
     try:
-        pg_service.execute(
-            "INSERT INTO users (id, username, password_hash, email, role, company_id, email_verified, display_name) "
-            "VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s)",
-            (user_id, data.username, hashed_password, email, role, company_id, cleaned_display_name),
-        )
+        with pg_service.get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE company_invitations SET accepted_at = NOW() "
+                "WHERE id = %s AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > NOW() "
+                "RETURNING id",
+                (invite["id"],),
+            )
+            claimed = cur.fetchone()
+            if not claimed:
+                raise HTTPException(
+                    status_code=410,
+                    detail="Invitation is no longer valid or has already been accepted",
+                )
+            conn.execute(
+                "INSERT INTO users (id, username, password_hash, email, role, company_id, email_verified, display_name) "
+                "VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s)",
+                (user_id, data.username, hashed_password, email, role, company_id, cleaned_display_name),
+            )
     except pg_errors.UniqueViolation as e:
         constraint = (getattr(getattr(e, "diag", None), "constraint_name", None) or "").lower()
         if "email" in constraint:
             raise HTTPException(status_code=400, detail="Email already registered")
         raise HTTPException(status_code=400, detail="Username already registered")
-
-    pg_service.execute(
-        "UPDATE company_invitations SET accepted_at = NOW() "
-        "WHERE id = %s AND accepted_at IS NULL",
-        (invite["id"],),
-    )
 
     log_audit(
         user_id,
