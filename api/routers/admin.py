@@ -659,7 +659,7 @@ async def admin_qa_analytics(
 
 def _require_audit_or_sec(current_user: dict = Depends(auth.get_current_user)) -> dict:
     role = (current_user.get("role") or "").strip().lower()
-    if role not in ("admin", "sekretaris perusahaan", "dewa"):
+    if role not in ("admin", "sekretaris perusahaan", "super_admin"):
         raise HTTPException(status_code=403, detail="Hanya Admin atau Sekretaris Perusahaan yang dapat mengakses jejak audit.")
     return current_user
 
@@ -783,7 +783,7 @@ async def admin_security_posture(
 ):
     """Return non-secret security & deployment compliance posture flags (Case 24)."""
     role = (current_user.get("role") or "").strip().lower()
-    if role not in ("admin", "insinyur ti", "sekretaris perusahaan", "dewa"):
+    if role not in ("admin", "insinyur ti", "sekretaris perusahaan", "super_admin"):
         raise HTTPException(status_code=403, detail="Akses ditolak.")
     from services.retention_service import get_security_posture
     return get_security_posture()

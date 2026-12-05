@@ -28,7 +28,7 @@ from services.db_service import log_audit
 router = APIRouter()
 
 
-SCRAPER_ROLES = {"sekretaris perusahaan", "admin", "insinyur ti", "dewa", "developer"}
+SCRAPER_ROLES = {"sekretaris perusahaan", "admin", "insinyur ti", "super_admin", "developer"}
 
 
 def scraper_role(current_user: dict = Depends(get_current_user)):

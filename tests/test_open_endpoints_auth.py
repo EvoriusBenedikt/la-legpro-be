@@ -176,7 +176,7 @@ def test_pdf_grant_is_per_user(make_user, mint_token, client, pdfs):
 @pytest.mark.parametrize("status", ["Menunggu Konfirmasi", "Memproses"])
 @pytest.mark.parametrize("role,expected", [
     ("pengguna", 403), ("manajer", 403), ("direktur", 403),
-    ("sekretaris perusahaan", 200), ("dewa", 200),
+    ("sekretaris perusahaan", 200), ("super_admin", 200),
 ])
 def test_pdf_queue_rows_only_for_sekretaris_level(make_user, mint_token, client, pdfs, status, role, expected):
     pdfs("queued.pdf", "Umum", status=status)

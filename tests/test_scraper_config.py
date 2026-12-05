@@ -22,7 +22,7 @@ def test_auth_roles(client, make_user, mint_token):
             json={"scrapers": [{"id": scraper_id, "active": False}]},
             headers=headers,
         ).status_code == 403
-    for role in ("sekretaris perusahaan", "dewa"):
+    for role in ("sekretaris perusahaan", "super_admin"):
         assert client.get("/api/scraper/config", headers=auth_for(make_user, mint_token, role)).status_code == 200
 
 

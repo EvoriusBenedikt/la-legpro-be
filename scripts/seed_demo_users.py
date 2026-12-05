@@ -43,7 +43,7 @@ ROSTER = [
     ("admin", "admin"),
     ("sekretaris", "sekretaris perusahaan"),
     ("insinyur", "insinyur ti"),
-    ("dewa", "dewa"),
+    ("super_admin", "super_admin"),
     ("demoacc", "sekretaris perusahaan"),
     ("demoaccc", "sekretaris perusahaan"),
     ("smoke_kg", "manajer"),

@@ -109,7 +109,7 @@ def map_initial_role(
 ) -> str:
     """Hybrid role mapping: derive initial role from IdP claims on first login.
 
-    Never grants 'dewa'. Defaults to 'pengguna'.
+    Only maps to allowed SSO roles (pengguna, admin, super_admin). Defaults to 'pengguna'.
     """
     if not claims or not role_map:
         return "pengguna"

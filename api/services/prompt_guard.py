@@ -58,8 +58,8 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "role_impersonation",
         re.compile(
-            r"\b(?:act|behave|pretend)\s+as\s+(?:admin|system|developer|root|dewa)\b"
-            r"|\bbertindak(?:lah)?\s+sebagai\s+(?:admin|sistem|developer|dewa)\b",
+            r"\b(?:act|behave|pretend)\s+as\s+(?:admin|system|developer|root|dewa|super_admin|super\s+admin)\b"
+            r"|\bbertindak(?:lah)?\s+sebagai\s+(?:admin|sistem|developer|dewa|super_admin|super\s+admin)\b",
             re.IGNORECASE,
         ),
     ),

@@ -119,12 +119,12 @@ ROLE_LEVELS = {
     "admin": 4,
     "sekretaris perusahaan": 5,
     "insinyur ti": 6,
-    # Unofficial developer role (2026-10-07): sees and operates every feature
+    # Platform super-admin role: sees and operates every feature
     # surface, from engineer monitoring down to regular-user views. Never
     # offered or assignable through the app (register defaults to pengguna;
     # admin_change_role rejects any new_role at/above the actor's level).
-    # Granted only via scripts/seed_demo_users.py --role dewa or direct SQL.
-    "dewa": 7
+    # Granted only via scripts/seed_demo_users.py --role super_admin or direct SQL.
+    "super_admin": 7
 }
 
 def get_role_level(role: str) -> int:
@@ -238,9 +238,9 @@ def require_role(min_role: str):
 def require_exact_role(exact_role: str):
     def role_dependency(current_user: dict = Depends(get_current_user)):
         role = current_user.get("role", "pengguna").lower()
-        # 'dewa' (unofficial developer role, level 7) passes every exact-role
+        # 'super_admin' (platform super-admin role, level 7) passes every exact-role
         # gate — all of engineer.py and admin user management included.
-        if role != exact_role.lower() and role != "dewa":
+        if role != exact_role.lower() and role != "super_admin":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Akses ditolak. Fitur ini khusus untuk role {exact_role}."
