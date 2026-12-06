@@ -27,8 +27,9 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 # ── LLM API Config ──────────────────────────────────────────────────────────
 API_BASE_URL = os.getenv("MODEL_BASE_URL", "https://console.labahasa.ai/v1").rstrip("/")
 API_KEY      = os.getenv("MODEL_API_KEY", "")
-LLM_MODEL    = os.getenv("LLM_MODEL", "llama-4-maverick-instruct")
-VLM_MODEL    = os.getenv("LLM_MODEL", "llama-4-maverick-instruct")
+LLM_MODEL      = os.getenv("LLM_MODEL", "llama-4-maverick-instruct")
+FAST_LLM_MODEL = os.getenv("FAST_LLM_MODEL") or LLM_MODEL
+VLM_MODEL      = os.getenv("VLM_MODEL") or LLM_MODEL
 LLM_MAX_ATTEMPTS = int(os.getenv("LLM_MAX_ATTEMPTS") or os.getenv("GLM_MAX_ATTEMPTS", "5"))
 LLM_RETRY_BACKOFF_BASE = float(os.getenv("LLM_RETRY_BACKOFF_BASE") or os.getenv("GLM_RETRY_BACKOFF_BASE", "0.8"))
 LLM_MAX_CONCURRENCY = max(1, int(os.getenv("LLM_MAX_CONCURRENCY", "16")))
@@ -41,8 +42,14 @@ _llm_usage_var: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
 
 @contextmanager
 def track_llm_usage():
-    """Accumulate tokens_used, latency_ms, and model_name across LLM calls in this context."""
-    usage = {"model_name": LLM_MODEL, "tokens_used": 0, "latency_ms": 0}
+    """Accumulate tokens_used, input_tokens, output_tokens, latency_ms, and model_name across LLM calls in this context."""
+    usage = {
+        "model_name": LLM_MODEL,
+        "tokens_used": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "latency_ms": 0,
+    }
     token = _llm_usage_var.set(usage)
     try:
         yield usage
@@ -50,11 +57,19 @@ def track_llm_usage():
         _llm_usage_var.reset(token)
 
 
-def _record_usage(model_name: str, tokens: int, latency_ms: int) -> None:
+def _record_usage(
+    model_name: str,
+    tokens: int,
+    latency_ms: int,
+    input_tokens: int = 0,
+    output_tokens: int = 0,
+) -> None:
     acc = _llm_usage_var.get()
     if acc is not None:
         acc["model_name"] = model_name or acc.get("model_name") or LLM_MODEL
         acc["tokens_used"] = int(acc.get("tokens_used", 0)) + int(tokens or 0)
+        acc["input_tokens"] = int(acc.get("input_tokens", 0)) + int(input_tokens or 0)
+        acc["output_tokens"] = int(acc.get("output_tokens", 0)) + int(output_tokens or 0)
         acc["latency_ms"] = int(acc.get("latency_ms", 0)) + int(latency_ms or 0)
 
 if not API_BASE_URL or not API_KEY:
@@ -217,12 +232,14 @@ def call_llm(
     max_attempts: Optional[int] = None,
     max_tokens: Optional[int] = None,
     thinking: Optional[bool] = None,
+    model: Optional[str] = None,
 ) -> str:
     """
     Unified LLM API caller (OpenAI-compatible).
     Returns the assistant message content string.
     Raises HTTPException on failure.
     """
+    selected_model = model or LLM_MODEL
     if API_BASE_URL.endswith("/chat/completions"):
         url = API_BASE_URL
     else:
@@ -231,7 +248,7 @@ def call_llm(
     _validate_egress_url(url)
 
     print(f"DEBUG: Calling LLM at URL: {url}")
-    print(f"DEBUG: Model: {LLM_MODEL}")
+    print(f"DEBUG: Model: {selected_model}")
     print(f"DEBUG: API Key configured: {'Yes' if API_KEY else 'No (EMPTY)'}")
 
     headers = {
@@ -242,7 +259,7 @@ def call_llm(
         headers["X-No-Training"] = "true"
         headers["X-Zero-Data-Retention"] = "true"
     payload: dict = {
-        "model": LLM_MODEL,
+        "model": selected_model,
         "messages": messages,
         "temperature": temperature,
         "stream": False
@@ -277,9 +294,12 @@ def call_llm(
                 )
 
             data = resp.json()
-            tokens = data.get("usage", {}).get("total_tokens", 0)
+            usage_obj = data.get("usage", {}) or {}
+            in_tok = int(usage_obj.get("prompt_tokens", 0) or 0)
+            out_tok = int(usage_obj.get("completion_tokens", 0) or 0)
+            tokens = int(usage_obj.get("total_tokens", 0) or (in_tok + out_tok))
             cost = (tokens / 1000.0) * 0.001
-            _record_usage(data.get("model") or LLM_MODEL, tokens, latency_ms)
+            _record_usage(data.get("model") or LLM_MODEL, tokens, latency_ms, in_tok, out_tok)
             try:
                 pg_service.execute(
                     "INSERT INTO llm_metrics (endpoint, tokens_used, latency_ms, cost_estimate) "
@@ -322,6 +342,26 @@ def vlm_extract_page_image(page) -> str:
     mat = fitz.Matrix(2, 2)
     pix = page.get_pixmap(matrix=mat, colorspace=fitz.csRGB)
     return base64.b64encode(pix.tobytes("jpeg", jpg_quality=88)).decode("utf-8")
+
+
+def call_fast_llm(
+    messages: list,
+    temperature: float = 0.1,
+    timeout: int = 90,
+    max_attempts: Optional[int] = None,
+    max_tokens: Optional[int] = None,
+    thinking: Optional[bool] = None,
+) -> str:
+    """High-throughput LLM caller using FAST_LLM_MODEL (falls back to LLM_MODEL)."""
+    return call_llm(
+        messages,
+        temperature=temperature,
+        timeout=timeout,
+        max_attempts=max_attempts,
+        max_tokens=max_tokens,
+        thinking=thinking,
+        model=FAST_LLM_MODEL,
+    )
 
 
 def call_llm_vision(image_b64: str, prompt: str, timeout: int = 90, mime_type: str = "image/jpeg") -> str:
@@ -370,9 +410,12 @@ def call_llm_vision(image_b64: str, prompt: str, timeout: int = 90, mime_type: s
 
         if resp.ok:
             data = resp.json()
-            tokens = data.get("usage", {}).get("total_tokens", 0)
+            usage_obj = data.get("usage", {}) or {}
+            in_tok = int(usage_obj.get("prompt_tokens", 0) or 0)
+            out_tok = int(usage_obj.get("completion_tokens", 0) or 0)
+            tokens = int(usage_obj.get("total_tokens", 0) or (in_tok + out_tok))
             cost = (tokens / 1000.0) * 0.001
-            _record_usage(data.get("model") or VLM_MODEL, tokens, latency_ms)
+            _record_usage(data.get("model") or VLM_MODEL, tokens, latency_ms, in_tok, out_tok)
             try:
                 pg_service.execute(
                     "INSERT INTO llm_metrics (endpoint, tokens_used, latency_ms, cost_estimate) "

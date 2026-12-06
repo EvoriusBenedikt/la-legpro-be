@@ -99,10 +99,13 @@ def get_reranker():
         with _reranker_lock:
             if _cross_encoder is None:
                 import os
+                if os.environ.get("RERANKER_ENABLED", "false").strip().lower() not in ("1", "true", "yes"):
+                    raise RuntimeError("Reranker disabled (RERANKER_ENABLED is not true)")
                 from sentence_transformers import CrossEncoder
                 model_name = os.environ.get("RERANKER_MODEL_NAME", "cross-encoder/ms-marco-MiniLM-L-6-v2")
-                print(f"Initializing CrossEncoder reranker: {model_name}")
-                _cross_encoder = CrossEncoder(model_name, max_length=512)
+                local_only = os.environ.get("RERANKER_LOCAL_ONLY", "true").strip().lower() not in ("0", "false", "no")
+                print(f"Initializing CrossEncoder reranker: {model_name} (local_only={local_only})")
+                _cross_encoder = CrossEncoder(model_name, max_length=512, local_files_only=local_only)
     return _cross_encoder
 
 def _normalize_clause_label(raw_label: str) -> str:
@@ -1160,20 +1163,6 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
     vlm_pages = 0
     digital_pages = 0
 
-    # Fast-pass check on the first few pages to detect global font corruption
-    global_garbled = False
-    if not force_vlm:
-        for p in range(min(3, len(doc))):
-            pt = doc.load_page(p).get_text("text").strip()
-            if len(pt) > digital_threshold:
-                if is_text_garbled(pt):
-                    global_garbled = True
-                elif len(pt) < 200 and not is_text_readable_llm(pt):
-                    global_garbled = True
-                break
-        if global_garbled:
-            print("  [QC] Global font corruption detected. Routing entire document to VLM.")
-
     import concurrent.futures
 
     page_tasks = []
@@ -1187,10 +1176,7 @@ def extract_text_hybrid(pdf_path: str, digital_threshold: int = 80,
 
         if force_vlm:
             use_vlm = True
-            reason = "force_vlm=True (compliance mode)"
-        elif global_garbled:
-            use_vlm = True
-            reason = "global font corruption"
+            reason = "force_vlm=True (explicit override)"
         elif len(raw_digital) < digital_threshold:
             if page.get_images(full=False):
                 use_vlm = True

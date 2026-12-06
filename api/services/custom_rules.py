@@ -366,7 +366,8 @@ def route_clauses_to_categories(
             f"{c}: " + "; ".join((r.get("title") or "")[:80] for r in by_cat.get(c, [])[:6])
             for c in non_general_cats
         ]
-        vecs = embed_documents(clause_lines + cat_texts)
+        raw_vecs = embed_documents(clause_lines + cat_texts)
+        vecs = [json.loads(v) if isinstance(v, str) else list(v) for v in raw_vecs]
         clause_vecs = vecs[:len(clause_lines)]
         cat_vecs = vecs[len(clause_lines):]
         cat_norms = [math.sqrt(sum(x * x for x in v)) or 1.0 for v in cat_vecs]
@@ -435,7 +436,7 @@ def evaluate_clauses_against_playbook(
         return []
 
     try:
-        from services.llm_client import call_llm, extract_json
+        from services.llm_client import call_fast_llm as call_llm, extract_json
     except Exception:
         return []
 
@@ -833,7 +834,7 @@ def mark_rule_notifications_read(user_id: str) -> None:
 
 def extract_rules_from_text(raw_text: str) -> List[Dict[str, Any]]:
     """Use the configured LLM to extract candidate structured rules from a policy/SOP document."""
-    from services.llm_client import call_llm
+    from services.llm_client import call_fast_llm as call_llm
 
     snippet = (raw_text or "").strip()[:24000]
     if not snippet:

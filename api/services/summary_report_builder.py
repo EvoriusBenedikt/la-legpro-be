@@ -29,7 +29,7 @@ from models.summary_report import (
     SummaryReportPayload,
 )
 from services import pg_service
-from services.llm_client import VLM_PAGE_PROMPT, call_llm, call_llm_vision, extract_json
+from services.llm_client import VLM_PAGE_PROMPT, call_fast_llm as call_llm, call_llm_vision, extract_json
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENGINE_VERSION = "Legal Analyzer v2.4"
@@ -267,6 +267,21 @@ def _fetch_active_references(report_id: str, user_id: str) -> list[ActiveReferen
 
 def _extract_boundary_text(doc_id: str, filename: str) -> str:
     """Extract first 3 pages and last 2 pages of the stored contract (VLM fallback for scanned PDF pages)."""
+    # Fast path: reuse already-extracted chunks from PostgreSQL if available
+    try:
+        cached_rows = pg_service.query(
+            "SELECT content FROM chunks WHERE source_id = %s ORDER BY chunk_index ASC",
+            (doc_id,),
+        ) or []
+        if cached_rows:
+            head_chunks = [r["content"].strip() for r in cached_rows[:3] if r.get("content")]
+            tail_chunks = [r["content"].strip() for r in cached_rows[-2:] if r.get("content")] if len(cached_rows) > 3 else []
+            combined = "\n\n".join(head_chunks + tail_chunks)
+            if len(combined) >= 200:
+                return combined[:16000]
+    except Exception:
+        pass
+
     path = _contract_file_path(doc_id, filename)
     if not path:
         return ""
@@ -283,7 +298,7 @@ def _extract_boundary_text(doc_id: str, filename: str) -> str:
                 for idx in target_indices:
                     page = pdf[idx]
                     txt = (page.get_text("text") or "").strip()
-                    if len(txt) < 100:
+                    if len(txt) < 100 and page.get_images(full=False):
                         try:
                             pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
                             b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")

@@ -377,12 +377,37 @@ async def chat_endpoint(
     # FR-24: Admin cannot access document content or search
     if current_user.get("role", "pengguna").lower() == "admin":
         raise HTTPException(status_code=403, detail="Admin sistem tidak memiliki kewenangan untuk mengakses konten dokumen.")
+    from services.metering_service import check_quota_or_raise, record_usage_event
+    check_quota_or_raise(current_user.get("company_id"), metric="total_tokens")
     if not req.messages:
         raise HTTPException(status_code=400, detail="Messages array cannot be empty")
         
     last_user_message = next((m.content for m in reversed(req.messages) if m.role == "user"), None)
     if not last_user_message:
         raise HTTPException(status_code=400, detail="Missing user message")
+
+    # Apply tenant reversible PII masking before any external LLM call
+    pii_map: dict[str, str] = {}
+    if current_user.get("company_id"):
+        try:
+            from services.tenant_policy_service import get_tenant_policies
+            from services.pii_redaction_service import mask_pii
+            pol = get_tenant_policies(current_user["company_id"])["settings"]
+            if pol.get("pii_masking_enabled"):
+                cats = {
+                    "id_numbers": pol.get("pii_mask_id_numbers", True),
+                    "bank_details": pol.get("pii_mask_bank_details", True),
+                    "person_names": pol.get("pii_mask_person_names", True),
+                    "contact_info": pol.get("pii_mask_contact_info", True),
+                }
+                for m in req.messages:
+                    if m.role == "user" and m.content:
+                        masked_c, m_map = mask_pii(m.content, cats)
+                        m.content = masked_c
+                        pii_map.update(m_map)
+                last_user_message = next((m.content for m in reversed(req.messages) if m.role == "user"), last_user_message)
+        except Exception:
+            pass
 
     # ── Check for attachments first ────────────────────────────────────────
     # If the user has uploaded documents in the current turn, check if the
@@ -1075,6 +1100,15 @@ async def chat_endpoint(
             _run_proposal(),
             return_exceptions=True,
         )
+    record_usage_event(
+        company_id=current_user.get("company_id"),
+        user_id=current_user.get("id"),
+        event_type="chat",
+        model_name=llm_usage.get("model_name"),
+        input_tokens=llm_usage.get("input_tokens", 0),
+        output_tokens=llm_usage.get("output_tokens", 0),
+        total_tokens=llm_usage.get("tokens_used", 0),
+    )
     if isinstance(main_res, HTTPException):
         print(f"Chat LLM call failed: {main_res.detail}")
         raise HTTPException(
@@ -1088,6 +1122,9 @@ async def chat_endpoint(
             detail="Layanan AI tidak dapat dihubungi. Silakan coba lagi beberapa saat."
         )
     answer = main_res
+    if pii_map:
+        from services.pii_redaction_service import unmask_pii
+        answer = unmask_pii(answer, pii_map)
     if isinstance(title_res, str) and title_res:
         suggested_title = title_res
     if isinstance(proposal_res, dict) and proposal_res:

@@ -119,12 +119,11 @@ ROLE_LEVELS = {
     "admin": 4,
     "sekretaris perusahaan": 5,
     "insinyur ti": 6,
-    # Platform super-admin role: sees and operates every feature
-    # surface, from engineer monitoring down to regular-user views. Never
-    # offered or assignable through the app (register defaults to pengguna;
-    # admin_change_role rejects any new_role at/above the actor's level).
-    # Granted only via scripts/seed_demo_users.py --role super_admin or direct SQL.
-    "super_admin": 7
+    # Platform super-admin role: admin of all admins (manages companies,
+    # tenant admins, cross-tenant AI metering & IDR unit costs, and governance).
+    "super_admin": 7,
+    # Developer role: full platform access + instant role/tenant switching.
+    "developer": 8,
 }
 
 def get_role_level(role: str) -> int:
@@ -167,6 +166,7 @@ async def get_current_user(request: Request,
             "username": payload.get("username"),
             "email": payload.get("email"),
             "role": payload.get("role", "pengguna"),
+            "real_role": payload.get("real_role") or payload.get("role", "pengguna"),
             "company_id": payload.get("company_id"),
             "company_slug": payload.get("company_slug"),
             "company_name": payload.get("company_name"),
@@ -200,10 +200,25 @@ async def get_current_user(request: Request,
                 token_tv = -1
             if token_tv != acct["token_version"]:
                 raise HTTPException(status_code=401, detail="Session is no longer valid. Please sign in again.")
-            user_data["role"] = acct["role"] or user_data["role"]
-            user_data["company_id"] = acct.get("company_id")
-            user_data["company_slug"] = acct.get("company_slug")
-            user_data["company_name"] = acct.get("company_name")
+            db_role = (acct["role"] or user_data["role"] or "pengguna").lower()
+            user_data["real_role"] = db_role
+            if db_role == "developer":
+                # Developer tokens may carry a switched effective role & tenant
+                switched_role = (payload.get("role") or db_role).lower()
+                user_data["role"] = switched_role if switched_role in ROLE_LEVELS else db_role
+                if "company_id" in payload:
+                    user_data["company_id"] = payload.get("company_id")
+                    user_data["company_slug"] = payload.get("company_slug")
+                    user_data["company_name"] = payload.get("company_name")
+                else:
+                    user_data["company_id"] = acct.get("company_id")
+                    user_data["company_slug"] = acct.get("company_slug")
+                    user_data["company_name"] = acct.get("company_name")
+            else:
+                user_data["role"] = db_role
+                user_data["company_id"] = acct.get("company_id")
+                user_data["company_slug"] = acct.get("company_slug")
+                user_data["company_name"] = acct.get("company_name")
         except HTTPException:
             raise
         except Exception:
@@ -249,9 +264,16 @@ def require_role(min_role: str):
 def require_exact_role(exact_role: str):
     def role_dependency(current_user: dict = Depends(get_current_user)):
         role = current_user.get("role", "pengguna").lower()
-        # 'super_admin' (platform super-admin role, level 7) passes every exact-role
-        # gate — all of engineer.py and admin user management included.
-        if role != exact_role.lower() and role != "super_admin":
+        target = exact_role.lower()
+        # 'developer' (level 8) is the full-access engineering role and passes
+        # every exact-role gate; 'super_admin' is admin-of-all-admins and
+        # passes 'admin' & 'super_admin' gates, while remaining blocked from
+        # engineer-only routes.
+        if role == "developer":
+            return current_user
+        if role == "super_admin" and target in ("admin", "super_admin"):
+            return current_user
+        if role != target:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Akses ditolak. Fitur ini khusus untuk role {exact_role}."
@@ -1121,6 +1143,94 @@ def accept_invite(data: AcceptInviteRequest, request: Request):
             "role": role,
             "display_name": cleaned_display_name,
             "email_verified": True,
+            "company_id": company_id,
+            "company_slug": company_slug,
+            "company_name": company_name,
+        },
+    }
+
+
+class DevSwitchRoleRequest(BaseModel):
+    role: str
+    company_slug: Optional[str] = None
+
+
+@router.post("/dev-switch-role")
+def dev_switch_role(
+    data: DevSwitchRoleRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Allow a developer account to switch effective role (and optional tenant)
+    in-place without logging out and back in."""
+    if (current_user.get("real_role") or "").lower() != "developer":
+        raise HTTPException(status_code=403, detail="Only developer accounts can switch roles")
+
+    target_role = (data.role or "").strip().lower()
+    if target_role not in ROLE_LEVELS:
+        raise HTTPException(status_code=400, detail=f"Unknown role: {data.role}")
+
+    company_id = current_user.get("company_id")
+    company_slug = current_user.get("company_slug")
+    company_name = current_user.get("company_name")
+
+    if data.company_slug is not None:
+        slug_clean = data.company_slug.strip()
+        if slug_clean == "":
+            company_id = None
+            company_slug = None
+            company_name = None
+        else:
+            comp = pg_service.query_one(
+                "SELECT id, slug, name FROM companies WHERE LOWER(slug) = LOWER(%s) LIMIT 1",
+                (slug_clean,),
+            )
+            if not comp:
+                raise HTTPException(status_code=404, detail="Company not found")
+            company_id = comp["id"]
+            company_slug = comp["slug"]
+            company_name = comp["name"]
+
+    acct = pg_service.query_one(
+        "SELECT username, email, display_name, token_version FROM users WHERE id = %s",
+        (current_user["id"],),
+    )
+    tv = int(acct["token_version"]) if acct and acct.get("token_version") is not None else 0
+    username = (acct or {}).get("username") or current_user.get("username")
+    email = (acct or {}).get("email") or current_user.get("email")
+    display_name = (acct or {}).get("display_name") or username
+
+    access_token = create_access_token(
+        data={
+            "sub": current_user["id"],
+            "username": username,
+            "email": email,
+            "role": target_role,
+            "real_role": "developer",
+            "company_id": company_id,
+            "company_slug": company_slug,
+            "company_name": company_name,
+            "tv": tv,
+        },
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    log_audit(
+        current_user["id"],
+        "DEV_SWITCH_ROLE",
+        target_role,
+        f'company_slug={company_slug} ip={get_client_ip(request)}',
+        company_id=company_id,
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": current_user["id"],
+            "username": username,
+            "email": email,
+            "display_name": display_name,
+            "role": target_role,
+            "real_role": "developer",
             "company_id": company_id,
             "company_slug": company_slug,
             "company_name": company_name,

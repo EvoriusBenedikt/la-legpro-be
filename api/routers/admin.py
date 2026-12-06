@@ -119,6 +119,14 @@ async def admin_dashboard(
     )
     active_users = users_row["n"] if users_row else 0
 
+    contracts_row = pg_service.query_one(
+        "SELECT COUNT(*) AS n FROM compliance_history ch "
+        "JOIN users u ON u.id = ch.user_id "
+        "WHERE u.company_id = %s",
+        (tenant["id"],),
+    )
+    tenant_contracts = contracts_row["n"] if contracts_row else 0
+
     # 5. (Moved 2026-10-06, critique P1) Audit logs no longer ride this
     #    payload: the LIMIT-100 snapshot could not be paged past the newest
     #    100 rows, date-filtered, or exported. See GET /api/admin/audit-logs
@@ -154,6 +162,7 @@ async def admin_dashboard(
         "doc_by_jenis": doc_by_jenis,
         "active_grants": active_grants,
         "active_users": active_users,
+        "tenant_contracts": tenant_contracts,
         "system_health": {
             "sqlite": db_ok,
             "chromadb": chroma_ok

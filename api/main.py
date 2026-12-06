@@ -3,7 +3,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dotenv import load_dotenv
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-load_dotenv(os.path.join(BASE_DIR, ".env"))
+load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
 
 import logging
 from fastapi import FastAPI
@@ -35,7 +35,7 @@ import auth
 import history
 import internal_docs
 import templates
-from routers import admin, admin_access_grants, engineer, platform_companies
+from routers import admin, admin_access_grants, engineer, platform_companies, metering, tenant_policies
 from routers import chat, chat_attachments, repository, knowledge_graph
 from routers import compliance, scraper, taxonomy, rag_sources, editor, custom_rules, sso, public_demo, summary_reports, inspection_sheets, sop_studio, policy_analysis
 from routers.notification import router as notification_router
@@ -161,6 +161,8 @@ app.include_router(admin.router)
 app.include_router(admin_access_grants.router)
 app.include_router(engineer.router)
 app.include_router(platform_companies.router)
+app.include_router(metering.router)
+app.include_router(tenant_policies.router)
 app.include_router(chat.router)
 app.include_router(chat_attachments.router)
 app.include_router(repository.router)

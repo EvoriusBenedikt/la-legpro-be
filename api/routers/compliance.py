@@ -9,7 +9,7 @@ import auth
 from fastapi.concurrency import run_in_threadpool
 from services import pg_service, rate_limit, rbac_policy, prompt_guard
 from services import favorability
-from services.llm_client import call_llm, extract_json
+from services.llm_client import call_fast_llm as call_llm, extract_json
 
 # M3 migration note: SQLite (legal_metadata.db) and ChromaDB are replaced by
 # PostgreSQL + pgvector. Regulation metadata lives in `regulations`; chunks +
@@ -522,6 +522,37 @@ def _rerank_candidate_regulations(
         return sorted(candidates, key=lambda c: float(c["row"]["dist"]))[:max_keep]
 
 
+_HS_CODE_RE = re.compile(r"\b\d{4}\.\d{2}\.\d{2}\b")
+
+
+def _is_non_contractual_chunk(chunk_text: str, clause_text: str) -> bool:
+    """Autonomously filter out non-contractual reference noise (customs HS-code
+    tariff tables, bank liquidation procedures, government tax-collector
+    thresholds) unless the contract clause itself is about that topic."""
+    ct = (chunk_text or "").lower()
+    cl = (clause_text or "").lower()
+
+    # 1. Customs / Import HS-Code tariff tables (e.g. 8704.42.21, G.V.W. tables)
+    if (_HS_CODE_RE.search(chunk_text or "") or "g.v.w." in ct) and not any(
+        k in cl for k in ("impor", "ekspor", "kepabeanan", "bea masuk", "hs code", "tarif bea")
+    ):
+        return True
+
+    # 2. Bank / IKNB liquidation procedures (Tim Likuidasi)
+    if ("tim likuidasi" in ct or "pembubaran dan likuidasi" in ct) and not any(
+        k in cl for k in ("likuidasi", "pembubaran bank", "pailit")
+    ):
+        return True
+
+    # 3. Government tax-collector Rp10jt threshold (PMK pemungut pajak)
+    if ("pemungut pajak" in ct and "sepuluh juta rupiah" in ct) and not any(
+        k in cl for k in ("pemungut pajak", "pph pasal 22", "bendahara pemerintah")
+    ):
+        return True
+
+    return False
+
+
 def _fetch_clause_candidates(
     c: dict,
     doc_type: str,
@@ -672,6 +703,8 @@ def _fetch_clause_candidates(
     fts_kept = 0
     for cid in sorted(row_by_id.keys(), key=lambda k: rrf_scores.get(k, 0.0), reverse=True):
         row = row_by_id[cid]
+        if row.get("doc_id") is not None and _is_non_contractual_chunk(row.get("text") or "", desc):
+            continue
         dist_val = float(row["dist"])
         in_dense_thresh = dist_val < COSINE_THRESHOLD
         in_fts_budget = (cid in fts_ids) and (fts_kept < 4)
@@ -794,16 +827,19 @@ def _batch_retrieve_clause_contexts(
         for item in executor.map(_fetch_worker, enumerate(zip(clauses_to_check, clause_vecs))):
             fetched.append(item)
 
-    # â”€â”€ Batched CrossEncoder rerank across all clauses in ONE forward pass â”€â”€â”€
+    # ── Batched CrossEncoder rerank across all clauses in ONE forward pass ───
+    # Cap candidates per clause to top 4 by cosine distance and 320 chars each
+    # so CPU CrossEncoder inference stays under ~12s instead of 60-75s.
     all_pairs: list[list[str]] = []
     pair_slices: dict[int, tuple[int, int]] = {}
     for idx, info in fetched:
         if not info or not info["need_check"]:
             continue
+        info["need_check"] = sorted(info["need_check"], key=lambda c: float(c["row"]["dist"]))[:4]
         start = len(all_pairs)
-        desc_prefix = info["desc"][:500]
+        desc_prefix = info["desc"][:320]
         for cand in info["need_check"]:
-            all_pairs.append([desc_prefix, cand["text"][:500]])
+            all_pairs.append([desc_prefix, cand["text"][:320]])
         pair_slices[idx] = (start, len(all_pairs))
 
     all_scores: Optional[list[float]] = None
@@ -1153,6 +1189,10 @@ def _verify_single_clause(
             "Jika terdapat Preferred Fallback Wording, jadikan acuan utama untuk rekomendasi perbaikan.\n\n"
             if _rules_block else ""
         )
+        + "ATURAN KELAYAKAN REGULASI (WAJIB — APPLICABILITY GATE):\n"
+        "- Sebelum menandai BERESIKO atau FATAL, pastikan regulasi yang dikutip BENAR-BENAR berlaku secara hukum untuk PARA PIHAK dan SEKTOR pada KONTEKS DOKUMEN di atas.\n"
+        "- JANGAN memaksakan pelanggaran dari regulasi sektor lain yang tidak relevan (misal: aturan Bank/BPRS atau Likuidasi pada kontrak logistik/IT non-bank, tabel tarif bea masuk/HS Code pada sewa armada domestik, atau aturan pemungut pajak bendahara pada kontrak B2B swasta).\n"
+        "- Jika tidak ada regulasi di atas yang relevan secara sektor/subjek hukum dengan kontrak ini, abaikan regulasi yang tidak relevan tersebut dan berikan status TIDAK DIATUR (atau SESUAI jika klausul wajar secara komersial).\n\n"
         + "INSTRUKSI ANALISIS (ikuti urutan ini):\n"
         "1. Identifikasi: Apa topik hukum utama klausul ini? (pembayaran, kerahasiaan, PHK, dll)\n"
         "2. Kesesuaian: Apakah klausul ini SECARA EKSPLISIT diatur, dilarang, atau diwajibkan oleh satu atau lebih regulasi / dokumen internal di atas?\n"
@@ -1267,6 +1307,11 @@ def verify_clauses_batch(
         f"- Pokok Perjanjian: {pokok}\n\n"
 
         f"{items_text}\n\n"
+
+        "ATURAN KELAYAKAN REGULASI (WAJIB — APPLICABILITY GATE):\n"
+        "- Sebelum menandai BERESIKO atau FATAL, pastikan regulasi yang dikutip BENAR-BENAR berlaku secara hukum untuk PARA PIHAK dan SEKTOR pada KONTEKS DOKUMEN di atas.\n"
+        "- JANGAN memaksakan pelanggaran dari regulasi sektor lain yang tidak relevan (misal: aturan Bank/BPRS atau Likuidasi pada kontrak logistik/IT non-bank, tabel tarif bea masuk/HS Code pada sewa armada domestik, atau aturan pemungut pajak bendahara pada kontrak B2B swasta).\n"
+        "- Jika tidak ada regulasi pada item tersebut yang relevan secara sektor/subjek hukum dengan kontrak ini, abaikan regulasi yang tidak relevan tersebut dan berikan status TIDAK DIATUR (atau SESUAI jika klausul wajar secara komersial).\n\n"
 
         "INSTRUKSI ANALISIS UNTUK SETIAP ITEM (ikuti urutan ini):\n"
         "1. Identifikasi: Apa topik hukum utama klausul item tersebut? (pembayaran, kerahasiaan, PHK, dll)\n"
@@ -1527,8 +1572,11 @@ def extract_docx_content(file_path: str, filename: str, use_ocr: bool = False) -
                                 if n_frames > 1:
                                     pil_img.seek(frame_idx)
                                 rgb_img = pil_img.convert("RGB")
-                                # Skip tiny dimensions (e.g. banners/logos < 150px high)
-                                if rgb_img.width < 150 or rgb_img.height < 150:
+                                # Skip decorative logos, letterheads, and thin banners
+                                if rgb_img.width < 300 or rgb_img.height < 300:
+                                    continue
+                                aspect = max(rgb_img.width / rgb_img.height, rgb_img.height / rgb_img.width)
+                                if aspect > 4.0:
                                     continue
                                 rgb_img.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
                                 out_buf = io.BytesIO()
@@ -1573,9 +1621,9 @@ def extract_docx_content(file_path: str, filename: str, use_ocr: bool = False) -
             for pno in range(min(len(fitz_doc), 25)):
                 page = fitz_doc.load_page(pno)
                 p_txt = page.get_text("text").strip()
-                if len(p_txt) >= 80 and not use_ocr:
+                if len(p_txt) >= 80:
                     vlm_pages.append(p_txt)
-                else:
+                elif page.get_images(full=False):
                     b64_img = vlm_extract_page_image(page)
                     ocr_txt = call_llm_vision(b64_img, VLM_PAGE_PROMPT, timeout=75)
                     if ocr_txt and ocr_txt.strip():
@@ -1599,16 +1647,9 @@ def extract_text_multi_format(file_path: str, filename: str, use_ocr: bool = Fal
     ext = filename.lower().split('.')[-1]
     
     if ext == 'pdf':
-        # (R1 bugfix: use_ocr=true used to force the traditional-OCR parser,
-        # which was dead in every shipped image -- scanned pages came back as
-        # "[HALAMAN BERUPA GAMBAR - OCR GAGAL]" placeholders. Both toggle
-        # states now route through the hybrid extractor; true = force_vlm,
-        # the documented "compliance mode". See la-legpro-doc/bug_reports.md.)
-        if use_ocr:
-            print(f"  [OCR->VLM] Forcing VLM extraction for {filename}")
-            return extract_text_hybrid(file_path, force_vlm=True)
-        else:
-            return extract_text_hybrid(file_path, force_vlm=False)
+        # Smart per-page routing: clean digital pages use PyMuPDF (<0.2s),
+        # while scanned/image-only or garbled pages automatically route to VLM.
+        return extract_text_hybrid(file_path, force_vlm=False)
         
     elif ext == 'txt':
         with open(file_path, 'r', encoding='utf-8') as f:
@@ -2222,6 +2263,8 @@ async def start_check_compliance(
     _rl: dict = Depends(rate_limit.llm_rate_limit("check_compliance")),
 ):
     """Accept a contract upload, store it, and return a job_id immediately."""
+    from services.metering_service import check_quota_or_raise
+    check_quota_or_raise(current_user.get("company_id"), metric="docs_analyzed")
     temp_path, clean_filename = _save_compliance_upload(file)
     job_id = f"cmp-{uuid.uuid4().hex[:12]}"
 
@@ -2305,9 +2348,26 @@ async def start_extract_compliance(
 
     def _worker() -> None:
         try:
-            extracted = _run_extract_pass(
-                temp_path, clean_filename, use_ocr, pihak_kita, peran_kita,
-                progress_cb=_progress_cb, cancel_check=_cancel_check,
+            from services.llm_client import track_llm_usage
+            from services.metering_service import record_usage_event
+            with track_llm_usage() as llm_usage:
+                extracted = _run_extract_pass(
+                    temp_path, clean_filename, use_ocr, pihak_kita, peran_kita,
+                    progress_cb=_progress_cb, cancel_check=_cancel_check,
+                )
+            text_val = (extracted or {}).get("text") or ""
+            ocr_pages = text_val.count("--- Halaman ") if (str(use_ocr).lower() == "true" or llm_usage.get("tokens_used", 0) > 0) else 0
+            if ocr_pages == 0 and str(use_ocr).lower() == "true" and text_val:
+                ocr_pages = 1
+            record_usage_event(
+                company_id=current_user.get("company_id"),
+                user_id=current_user.get("id"),
+                event_type="ocr_extract",
+                model_name=llm_usage.get("model_name"),
+                ocr_pages=ocr_pages,
+                input_tokens=llm_usage.get("input_tokens", 0),
+                output_tokens=llm_usage.get("output_tokens", 0),
+                total_tokens=llm_usage.get("tokens_used", 0),
             )
             with _COMPLIANCE_JOBS_LOCK:
                 j = _COMPLIANCE_JOBS.get(job_id)
@@ -2373,11 +2433,24 @@ async def start_analyze_compliance(
 
     def _worker() -> None:
         try:
-            out_payload = _run_analyze_pass(
-                extracted, report_id, job_user,
-                progress_cb=_progress_cb, cancel_check=_cancel_check,
-                workspace_id=job_workspace_id,
-                playbook_categories=job_playbook_categories,
+            from services.llm_client import track_llm_usage
+            from services.metering_service import record_usage_event
+            with track_llm_usage() as llm_usage:
+                out_payload = _run_analyze_pass(
+                    extracted, report_id, job_user,
+                    progress_cb=_progress_cb, cancel_check=_cancel_check,
+                    workspace_id=job_workspace_id,
+                    playbook_categories=job_playbook_categories,
+                )
+            record_usage_event(
+                company_id=(job_user or {}).get("company_id"),
+                user_id=(job_user or {}).get("id"),
+                event_type="compliance_analyze",
+                model_name=llm_usage.get("model_name"),
+                docs_count=1,
+                input_tokens=llm_usage.get("input_tokens", 0),
+                output_tokens=llm_usage.get("output_tokens", 0),
+                total_tokens=llm_usage.get("tokens_used", 0),
             )
             try:
                 _record_matched_regulations(out_payload)
@@ -2474,12 +2547,26 @@ async def check_compliance(
     Accepts a document upload (PDF, DOCX, XLSX, PPTX, JPG, PNG, TXT), extracts text,
     and uses a multi-step LLM pipeline to cross-check clauses against the OJK repository.
     """
+    from services.metering_service import check_quota_or_raise, record_usage_event
+    from services.llm_client import track_llm_usage
+    check_quota_or_raise(current_user.get("company_id"), metric="docs_analyzed")
     temp_path, clean_filename = _save_compliance_upload(file)
     try:
-        out_payload = await run_in_threadpool(
-            _execute_compliance_pipeline,
-            temp_path, clean_filename, use_ocr, report_id,
-            pihak_kita, peran_kita, current_user,
+        with track_llm_usage() as llm_usage:
+            out_payload = await run_in_threadpool(
+                _execute_compliance_pipeline,
+                temp_path, clean_filename, use_ocr, report_id,
+                pihak_kita, peran_kita, current_user,
+            )
+        record_usage_event(
+            company_id=current_user.get("company_id"),
+            user_id=current_user.get("id"),
+            event_type="compliance_analyze",
+            model_name=llm_usage.get("model_name"),
+            docs_count=1,
+            input_tokens=llm_usage.get("input_tokens", 0),
+            output_tokens=llm_usage.get("output_tokens", 0),
+            total_tokens=llm_usage.get("tokens_used", 0),
         )
         _record_matched_regulations(out_payload, background_tasks)
         return out_payload

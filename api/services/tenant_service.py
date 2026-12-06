@@ -78,7 +78,7 @@ def resolve_admin_tenant(company_slug: Optional[str], current_user: dict) -> dic
     role = (current_user.get("role") or "").strip().lower()
     slug_clean = (company_slug or "").strip()
 
-    if role == "super_admin":
+    if role in ("super_admin", "developer"):
         if slug_clean:
             row = pg_service.query_one(
                 "SELECT id, slug, name, is_active FROM companies "

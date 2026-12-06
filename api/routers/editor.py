@@ -1175,8 +1175,8 @@ def _extract_document_html(report_id: str, stored_filename: str) -> str:
     if path and os.path.exists(path) and ext == ".pdf":
         try:
             from services.rag_service import extract_text_hybrid
-            print(f"[Editor] Triggering full-document VLM vision extraction for {path}...")
-            vlm_text = extract_text_hybrid(path, force_vlm=True)
+            print(f"[Editor] Triggering smart hybrid PDF extraction for {path}...")
+            vlm_text = extract_text_hybrid(path, force_vlm=False)
             if vlm_text and len(vlm_text.strip()) >= 40 and not _is_text_garbled(vlm_text):
                 vlm_html = _convert_vlm_text_to_html(vlm_text, stored_filename, path)
                 if vlm_html:
