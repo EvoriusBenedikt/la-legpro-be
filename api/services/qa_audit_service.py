@@ -347,8 +347,14 @@ def _build_qa_audit_where(
         params.extend([uf, f"%{uf}%"])
 
     if flow_type and flow_type.strip():
-        clauses.append("q.flow_type = %s")
-        params.append(flow_type.strip())
+        # Accepts a single flow or a comma-separated list (used by per-feature audit tabs).
+        flows = [f.strip() for f in flow_type.split(",") if f.strip()]
+        if len(flows) == 1:
+            clauses.append("q.flow_type = %s")
+            params.append(flows[0])
+        elif flows:
+            clauses.append("q.flow_type = ANY(%s)")
+            params.append(flows)
 
     if topic and topic.strip():
         clauses.append("q.primary_topic = %s")
