@@ -1474,7 +1474,16 @@ def extract_docx_content(file_path: str, filename: str, use_ocr: bool = False) -
             elif tag == 'tbl':
                 tbl = Table(child, doc)
                 for row in tbl.rows:
-                    row_data = [cell.text.strip().replace('\n', ' ') for cell in row.cells if cell.text.strip()]
+                    seen_tc: set[int] = set()
+                    row_data: list[str] = []
+                    for cell in row.cells:
+                        tc_id = id(cell._tc)
+                        if tc_id in seen_tc:
+                            continue
+                        seen_tc.add(tc_id)
+                        cell_txt = cell.text.strip().replace('\n', ' ')
+                        if cell_txt:
+                            row_data.append(cell_txt)
                     if row_data:
                         _add_line(" | ".join(row_data))
 

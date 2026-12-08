@@ -780,11 +780,14 @@ def update_onboarding_state(
 def get_account_summary(current_user: dict = Depends(get_current_user)):
     uid = current_user["id"]
     user_row = pg_service.query_one(
-        "SELECT id, username, display_name, email, role, email_verified, "
-        "avatar_color_index, preferred_governing_lang, created_at, "
-        "sso_provider, last_login, reviewer_initials, job_title, department, "
-        "avatar_data_url, preferences_json "
-        "FROM users WHERE id = %s",
+        "SELECT u.id, u.username, u.display_name, u.email, u.role, u.email_verified, "
+        "u.avatar_color_index, u.preferred_governing_lang, u.created_at, "
+        "u.sso_provider, u.last_login, u.reviewer_initials, u.job_title, u.department, "
+        "u.avatar_data_url, u.preferences_json, "
+        "u.company_id, c.slug AS company_slug, c.name AS company_name "
+        "FROM users u "
+        "LEFT JOIN companies c ON c.id = u.company_id "
+        "WHERE u.id = %s",
         (uid,),
     )
     if not user_row:
@@ -837,6 +840,9 @@ def get_account_summary(current_user: dict = Depends(get_current_user)):
             "display_name": user_row.get("display_name"),
             "email": user_row.get("email") or "",
             "role": user_row.get("role") or "pengguna",
+            "company_id": user_row.get("company_id"),
+            "company_slug": user_row.get("company_slug"),
+            "company_name": user_row.get("company_name"),
             "email_verified": bool(user_row.get("email_verified")),
             "avatar_color_index": int(user_row.get("avatar_color_index") or 0),
             "preferred_governing_lang": user_row.get("preferred_governing_lang") or "id",

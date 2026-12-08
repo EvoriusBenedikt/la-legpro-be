@@ -575,6 +575,31 @@ async def admin_unlock_user(user_id: str, request: Request,
               f"{target['username']} ip={get_client_ip(request)}", company_id=tenant["id"])
     return {"message": "Account unlocked", "id": user_id}
 
+
+@router.delete("/users/{user_id}")
+async def admin_delete_user(
+    user_id: str,
+    company_slug: Optional[str] = Query(None),
+    current_user: dict = Depends(auth.require_exact_role("admin")),
+):
+    """Permanently delete a managed user account (local or SSO) within the active tenant."""
+    tenant = _resolve_tenant(company_slug, current_user)
+    target = _managed_target(user_id, current_user, company_id=tenant["id"])
+    pg_service.execute("DELETE FROM active_sessions WHERE user_id = %s", (user_id,))
+    pg_service.execute(
+        "DELETE FROM login_attempts WHERE username_lower = lower(%s)",
+        (target["username"],),
+    )
+    pg_service.execute("DELETE FROM users WHERE id = %s", (user_id,))
+    log_audit(
+        current_user["id"],
+        "DELETE_USER",
+        user_id,
+        target["username"],
+        company_id=tenant["id"],
+    )
+    return {"message": "User deleted", "id": user_id}
+
 # ── Audit viewer (2026-10-06, critique P1) ─────────────────────────────────
 # Server-side pagination, date range, username join, and export replace the
 # FE's client-side slicing of the dashboard's old 100-row snapshot. Grammar

@@ -266,7 +266,20 @@ def extract_pasal_items(text: str, max_items: int = 80, max_chars_per_pasal: int
             r'(?:lampiran|annex|appendix)(?:\s+(\d+|[ivxlcdm]+))?\b'
             r')'
         )
-        matches = list(SECTION_FALLBACK_RE.finditer(normalized))
+        for fb_m in SECTION_FALLBACK_RE.finditer(normalized):
+            if fb_m.group(1) and not _is_valid_pasal_num(fb_m.group(1)):
+                continue
+            prev_ctx = normalized[max(0, fb_m.start() - 45):fb_m.start()].strip()
+            if prev_ctx and _PREV_PREPOSITION_RE.search(prev_ctx):
+                continue
+            ls = normalized.rfind('\n', 0, fb_m.start()) + 1
+            le = normalized.find('\n', fb_m.start())
+            if le == -1:
+                le = len(normalized)
+            fb_line = normalized[ls:le].strip()
+            if _PROSE_WORDS_RE.search(fb_line):
+                continue
+            matches.append(fb_m)
 
     if len(matches) < 2:
         UPPER_HEADING_RE = re.compile(
