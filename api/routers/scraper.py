@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -286,6 +287,9 @@ async def start_scraper_run(
     req: BroadScrapeRequest | None = Body(default=None),
     current_user: dict = Depends(scraper_role),
 ):
+    from services import scraper_schedule_service
+
+    username = current_user.get("username") or str(current_user.get("id"))
     if req is not None:
         from services.scraper.pipeline import run_portal_scrape
 
@@ -295,20 +299,61 @@ async def start_scraper_run(
             req.domain_group or "",
             f"dry_run={req.dry_run} on_duplicate={req.on_duplicate}",
         )
-        summary = await run_in_threadpool(
-            run_portal_scrape,
-            req.source_keys,
-            req.domain_group,
-            req.dry_run,
-            req.on_duplicate,
-        )
+        run_id = scraper_schedule_service.record_run_start("portal_scrape", "manual", username)
+        try:
+            summary = await run_in_threadpool(
+                run_portal_scrape,
+                req.source_keys,
+                req.domain_group,
+                req.dry_run,
+                req.on_duplicate,
+            )
+            scraper_schedule_service.record_run_finish(
+                run_id,
+                "portal_scrape",
+                "completed",
+                summary={
+                    "dry_run": summary.get("dry_run", False),
+                    "fetched": summary.get("fetched", 0),
+                    "newly_indexed": summary.get("newly_indexed", 0),
+                    "deduplicated": summary.get("deduplicated", 0),
+                    "replaced": summary.get("replaced", 0),
+                    "skipped_repealed": summary.get("skipped_repealed", 0),
+                },
+                details=summary.get("portals_run") or [],
+            )
+        except Exception as exc:
+            scraper_schedule_service.record_run_finish(
+                run_id,
+                "portal_scrape",
+                "failed",
+                error_message=str(exc)[:300],
+            )
+            raise
         log_audit(current_user["id"], "SCRAPE_FINISHED", "", f"indexed={summary['newly_indexed']} deduped={summary['deduplicated']}")
         return summary
 
+    run_id_holder: dict[str, str | None] = {"id": None}
+
     def audit_started():
+        run_id_holder["id"] = scraper_schedule_service.record_run_start("jdih_batch", "manual", username)
         log_audit(current_user["id"], "SCRAPE_STARTED", "", f"sources={len(scraper_runner.snapshot()['sources'])}")
 
     def audit_finished(state):
+        snap = scraper_runner.snapshot()
+        rid = run_id_holder.get("id")
+        if rid:
+            results = snap.get("results") or []
+            ok_count = sum(1 for r in results if r.get("status") == "OK")
+            err_count = sum(1 for r in results if str(r.get("status", "")).startswith("ERROR:"))
+            scraper_schedule_service.record_run_finish(
+                rid,
+                "jdih_batch",
+                "completed" if state == "completed" else "failed",
+                summary={"sources_total": len(results), "sources_ok": ok_count, "sources_failed": err_count},
+                details=results,
+                error_message=snap.get("error"),
+            )
         log_audit(current_user["id"], "SCRAPE_FINISHED" if state == "completed" else "SCRAPE_FAILED")
 
     try:
@@ -325,3 +370,138 @@ async def start_scraper_run(
 @router.get("/scraper/run")
 def get_scraper_run(current_user: dict = Depends(scraper_role)):
     return scraper_runner.snapshot()
+
+
+class ScheduleUpdateRequest(BaseModel):
+    enabled: StrictBool | None = None
+    cadence: str | None = Field(default=None, pattern="^(hourly|daily|weekly)$")
+    day_of_week: int | None = Field(default=None, ge=0, le=6)
+    run_hour: int | None = Field(default=None, ge=0, le=23)
+    run_minute: int | None = Field(default=None, ge=0, le=59)
+
+
+@router.get("/scraper/schedules")
+def get_scraper_schedules(current_user: dict = Depends(scraper_role)):
+    from services import scraper_schedule_service
+
+    return {"schedules": scraper_schedule_service.get_schedules()}
+
+
+@router.put("/scraper/schedules/{job_key}")
+def update_scraper_schedule(
+    job_key: str,
+    req: ScheduleUpdateRequest,
+    current_user: dict = Depends(scraper_role),
+):
+    from services import scraper_schedule_service
+
+    try:
+        updated = scraper_schedule_service.update_schedule(
+            job_key,
+            enabled=req.enabled,
+            cadence=req.cadence,
+            day_of_week=req.day_of_week,
+            run_hour=req.run_hour,
+            run_minute=req.run_minute,
+            updated_by=str(current_user["id"]),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    log_audit(
+        current_user["id"],
+        "UPDATE_SCRAPER_SCHEDULE",
+        job_key,
+        f"enabled={updated['enabled']} cadence={updated['cadence']} {updated['run_hour']:02d}:{updated['run_minute']:02d}",
+    )
+    return {"schedule": updated, "schedules": scraper_schedule_service.get_schedules()}
+
+
+@router.post("/scraper/schedules/{job_key}/run")
+def run_scraper_schedule_now(
+    job_key: str,
+    current_user: dict = Depends(scraper_role),
+):
+    from services import scraper_schedule_service
+
+    if job_key not in scraper_schedule_service.VALID_JOB_KEYS:
+        raise HTTPException(status_code=404, detail=f"Jadwal tidak dikenal: {job_key}")
+
+    username = current_user.get("username") or str(current_user.get("id"))
+
+    if job_key == "jdih_batch":
+        run_id_holder: dict[str, str | None] = {"id": None}
+
+        def _started():
+            run_id_holder["id"] = scraper_schedule_service.record_run_start("jdih_batch", "manual", username)
+            log_audit(current_user["id"], "SCRAPE_STARTED", "jdih_batch", "manual_schedule_trigger")
+
+        def _finished(state: str):
+            snap = scraper_runner.snapshot()
+            rid = run_id_holder.get("id")
+            if rid:
+                results = snap.get("results") or []
+                ok_count = sum(1 for r in results if r.get("status") == "OK")
+                err_count = sum(1 for r in results if str(r.get("status", "")).startswith("ERROR:"))
+                scraper_schedule_service.record_run_finish(
+                    rid,
+                    "jdih_batch",
+                    "completed" if state == "completed" else "failed",
+                    summary={"sources_total": len(results), "sources_ok": ok_count, "sources_failed": err_count},
+                    details=results,
+                    error_message=snap.get("error"),
+                )
+            log_audit(current_user["id"], "SCRAPE_FINISHED" if state == "completed" else "SCRAPE_FAILED", "jdih_batch")
+
+        try:
+            scraper_runner.start(current_user, _finished, _started)
+        except scraper_runner.AlreadyRunning:
+            raise HTTPException(status_code=409, detail="Scraping sedang berjalan")
+        except scraper_runner.NoActiveSources:
+            raise HTTPException(status_code=400, detail="Tidak ada sumber aktif")
+        return {"started": True, "job_key": job_key, "run_id": run_id_holder.get("id")}
+
+    # delta_poller
+    run_id = scraper_schedule_service.record_run_start("delta_poller", "manual", username)
+    log_audit(current_user["id"], "SCRAPE_STARTED", "delta_poller", "manual_schedule_trigger")
+
+    def _run_delta():
+        try:
+            from services.freshness.delta_poller import run_delta_poll
+
+            res = run_delta_poll()
+            errors = res.get("errors") or []
+            scraper_schedule_service.record_run_finish(
+                run_id,
+                "delta_poller",
+                "completed" if not errors else "failed",
+                summary={
+                    "portals_checked": res.get("portals_checked", 0),
+                    "items_seen": res.get("items_seen", 0),
+                    "enqueued_new": res.get("enqueued_new", 0),
+                    "cascaded_updates": res.get("cascaded_updates", 0),
+                },
+                details=[{"error": e} for e in errors],
+                error_message="; ".join(errors)[:300] if errors else None,
+            )
+        except Exception as exc:
+            scraper_schedule_service.record_run_finish(
+                run_id,
+                "delta_poller",
+                "failed",
+                error_message=str(exc)[:300],
+            )
+
+    threading.Thread(target=_run_delta, daemon=True).start()
+    return {"started": True, "job_key": job_key, "run_id": run_id}
+
+
+@router.get("/scraper/history")
+def get_scraper_history(
+    limit: int = 20,
+    job_key: str | None = None,
+    current_user: dict = Depends(scraper_role),
+):
+    from services import scraper_schedule_service
+
+    return {"runs": scraper_schedule_service.list_run_history(limit=limit, job_key=job_key)}

@@ -23,6 +23,7 @@ from services import backup_service, host_metrics, pg_service
 _DELTA_POLL_LOCK_KEY = 903101
 _HEARTBEAT_LOCK_KEY = 903102
 _COUNTERPARTY_LOCK_KEY = 903103
+_JDIH_BATCH_LOCK_KEY = 903104
 _HYDRATION_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
     max_workers=2,
     thread_name_prefix="hydration-worker",
@@ -100,22 +101,104 @@ def _try_run_with_advisory_lock(lock_key: int, fn):
 
 
 async def delta_poll_scheduler_loop():
-    """Run daily 'New Arrivals' delta poll at 02:00 WIB (UTC+7)."""
+    """Run scheduled 'New Arrivals' delta poll according to scraper_schedules (WIB UTC+7)."""
     await asyncio.sleep(30)
-    last_run_date = None
     while True:
         try:
-            wib_now = datetime.now(timezone.utc) + timedelta(hours=7)
-            today_str = wib_now.strftime("%Y-%m-%d")
-            if wib_now.hour == 2 and last_run_date != today_str:
-                from services.freshness.delta_poller import run_delta_poll
+            from services import scraper_schedule_service
+            from services.freshness.delta_poller import run_delta_poll
 
-                result = await asyncio.to_thread(_try_run_with_advisory_lock, _DELTA_POLL_LOCK_KEY, run_delta_poll)
+            schedule = await asyncio.to_thread(scraper_schedule_service.get_schedule, "delta_poller")
+            if scraper_schedule_service.is_schedule_due(schedule):
+                def _exec():
+                    run_id = scraper_schedule_service.record_run_start("delta_poller", "scheduled", "scheduler")
+                    try:
+                        res = run_delta_poll()
+                        errors = res.get("errors") or []
+                        scraper_schedule_service.record_run_finish(
+                            run_id,
+                            "delta_poller",
+                            "completed" if not errors else "failed",
+                            summary={
+                                "portals_checked": res.get("portals_checked", 0),
+                                "items_seen": res.get("items_seen", 0),
+                                "enqueued_new": res.get("enqueued_new", 0),
+                                "cascaded_updates": res.get("cascaded_updates", 0),
+                            },
+                            details=[{"error": e} for e in errors],
+                            error_message="; ".join(errors)[:300] if errors else None,
+                        )
+                        return res
+                    except Exception as exc:
+                        scraper_schedule_service.record_run_finish(
+                            run_id,
+                            "delta_poller",
+                            "failed",
+                            error_message=str(exc)[:300],
+                        )
+                        raise
+
+                result = await asyncio.to_thread(_try_run_with_advisory_lock, _DELTA_POLL_LOCK_KEY, _exec)
                 if result is not None:
                     print(f"[Freshness:DeltaPoll] {result}")
-                last_run_date = today_str
         except Exception as e:
             print(f"Delta poll loop error: {e}")
+
+        await asyncio.sleep(60)
+
+
+async def jdih_batch_scheduler_loop():
+    """Run scheduled 12-source JDIH batch scraper according to scraper_schedules (WIB UTC+7)."""
+    await asyncio.sleep(40)
+    while True:
+        try:
+            from services import scraper_schedule_service, scraper_runner
+
+            schedule = await asyncio.to_thread(scraper_schedule_service.get_schedule, "jdih_batch")
+            if scraper_schedule_service.is_schedule_due(schedule):
+                def _exec():
+                    import subprocess
+                    import run_all_scrapers
+
+                    run_id = scraper_schedule_service.record_run_start("jdih_batch", "scheduled", "scheduler")
+                    try:
+                        completed = subprocess.run(
+                            scraper_runner.RUN_CMD,
+                            cwd=run_all_scrapers.BASE_DIR,
+                            capture_output=True,
+                            text=True,
+                            timeout=scraper_runner.RUN_TIMEOUT_S,
+                            check=False,
+                        )
+                        if completed.returncode != 0:
+                            raise RuntimeError(f"runner exited with status {completed.returncode}")
+                        results = scraper_runner._parse_results(completed.stdout[-scraper_runner.MAX_OUTPUT:])
+                        ok_count = sum(1 for r in results if r.get("status") == "OK")
+                        err_count = sum(1 for r in results if str(r.get("status", "")).startswith("ERROR:"))
+                        failed_sources = err_count > 0
+                        scraper_schedule_service.record_run_finish(
+                            run_id,
+                            "jdih_batch",
+                            "failed" if failed_sources else "completed",
+                            summary={"sources_total": len(results), "sources_ok": ok_count, "sources_failed": err_count},
+                            details=results,
+                            error_message="One or more scraper sources failed" if failed_sources else None,
+                        )
+                        return {"ok": ok_count, "failed": err_count}
+                    except Exception as exc:
+                        scraper_schedule_service.record_run_finish(
+                            run_id,
+                            "jdih_batch",
+                            "failed",
+                            error_message=str(exc)[:300],
+                        )
+                        raise
+
+                result = await asyncio.to_thread(_try_run_with_advisory_lock, _JDIH_BATCH_LOCK_KEY, _exec)
+                if result is not None:
+                    print(f"[JDIH:Batch] {result}")
+        except Exception as e:
+            print(f"JDIH batch loop error: {e}")
 
         await asyncio.sleep(60)
 
@@ -197,6 +280,7 @@ def start_background_loops():
     asyncio.create_task(system_metrics_loop())
     asyncio.create_task(backup_scheduler_loop())
     asyncio.create_task(delta_poll_scheduler_loop())
+    asyncio.create_task(jdih_batch_scheduler_loop())
     asyncio.create_task(heartbeat_scheduler_loop())
     asyncio.create_task(hydration_worker_loop())
     asyncio.create_task(counterparty_rescreen_loop())
