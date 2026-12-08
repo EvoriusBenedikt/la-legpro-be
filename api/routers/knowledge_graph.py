@@ -10,10 +10,48 @@ router = APIRouter(prefix="/api/knowledge-graph", tags=["kg"])
 class ScenarioRequest(BaseModel):
     scenario: str
 
+def _filter_subgraph_hops(
+    nodes: list[dict],
+    edges: list[dict],
+    seed_node: str,
+    hops: int,
+) -> tuple[list[dict], list[dict]]:
+    """Return nodes and edges within `hops` (1 or 2) of nodes matching `seed_node`."""
+    needle = seed_node.strip().lower()
+    if not needle:
+        return nodes, edges
+    seed_ids = {
+        n["id"]
+        for n in nodes
+        if needle in str(n.get("id", "")).lower() or needle in str(n.get("label", "")).lower()
+    }
+    if not seed_ids:
+        return [], []
+    frontier = set(seed_ids)
+    visited = set(seed_ids)
+    for _ in range(max(1, min(hops, 2))):
+        next_frontier: set = set()
+        for e in edges:
+            src, tgt = e.get("source_id"), e.get("target_id")
+            if src in frontier and tgt not in visited:
+                next_frontier.add(tgt)
+            if tgt in frontier and src not in visited:
+                next_frontier.add(src)
+        visited.update(next_frontier)
+        frontier = next_frontier
+        if not frontier:
+            break
+    sub_nodes = [n for n in nodes if n["id"] in visited]
+    sub_edges = [e for e in edges if e.get("source_id") in visited and e.get("target_id") in visited]
+    return sub_nodes, sub_edges
+
+
 @router.get("")
 async def get_knowledge_graph(
     search: str = "",
     node_type: str = "",
+    seed_node: str = "",
+    hops: str = "all",
     current_user: dict = Depends(auth.require_role("manajer"))
 ):
     """Returns all KG nodes and edges for the graph visualizer."""
@@ -65,6 +103,9 @@ async def get_knowledge_graph(
         and e["target_id"] in node_ids
         and (not e.get("doc_id") or str(e["doc_id"]) in allowed_edge_docs)
     ]
+
+    if seed_node.strip() and hops in ("1", "2"):
+        nodes, edges = _filter_subgraph_hops(nodes, edges, seed_node, int(hops))
 
     return {"nodes": nodes, "edges": edges, "total_nodes": len(nodes), "total_edges": len(edges)}
 

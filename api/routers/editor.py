@@ -243,6 +243,7 @@ def _ensure_editor_tables() -> None:
 class DraftSaveRequest(BaseModel):
     content_html: str
     content_json: Optional[dict] = None
+    expected_version_id: Optional[int] = None
 
 
 class CollaboratorInviteRequest(BaseModel):
@@ -1476,6 +1477,21 @@ def save_editor_draft(
     access = verify_report_access(report_id, current_user["id"])
     if access.get("collab_role") == "viewer":
         raise HTTPException(status_code=403, detail="Akses hanya-baca (viewer): Anda tidak dapat mengedit dokumen ini")
+    if req.expected_version_id is not None:
+        existing_rows = pg_service.query(
+            "SELECT version FROM document_editor_drafts WHERE report_id = %s",
+            (report_id,),
+        )
+        current_version = existing_rows[0]["version"] if existing_rows else 1
+        if int(current_version) != int(req.expected_version_id):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "VERSION_CONFLICT",
+                    "message": "Dokumen telah diubah oleh kolaborator lain. Muat ulang diff sebelum menerapkan perubahan.",
+                    "current_version": current_version,
+                },
+            )
     draft_id = str(uuid.uuid4())
     json_str = json.dumps(req.content_json) if req.content_json is not None else None
     rows = pg_service.execute_returning(
