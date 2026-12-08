@@ -168,40 +168,40 @@ def _render_asymmetric_clause_card(
     legacy_violated = r.get("violated_rules") or []
 
     if pb_violated:
-        pb_heading = "PLAYBOOK RULE VIOLATED" if is_en else "ATURAN PLAYBOOK DILANGGAR"
-        pb_border = "#dc2626"
-        pb_bg = "#fff5f5"
-        pb_title_color = "#991b1b"
+        pb_heading = "COMPANY RULE VIOLATED" if is_en else "ATURAN PERUSAHAAN DILANGGAR"
+        pb_border = "#ca8a04"
+        pb_bg = "#fefce8"
+        pb_title_color = "#854d0e"
         pb_lines = []
         for f in pb_violated[:3]:
-            ft = _clean_text(f.get("rule_title") or "Playbook Rule")
+            ft = _clean_text(f.get("rule_title") or ("Company Rule" if is_en else "Aturan Perusahaan"))
             fc = _clean_text(f.get("category") or "")
             fe = _clean_text(f.get("explanation") or "")
             cat_str = f" ({fc})" if fc else ""
             pb_lines.append(f"<b>{ft}{cat_str}</b>" + (f" — {fe}" if fe else ""))
         pb_body_html = "<br/>".join(pb_lines)
     elif legacy_violated:
-        pb_heading = "PLAYBOOK RULE VIOLATED" if is_en else "ATURAN PLAYBOOK DILANGGAR"
-        pb_border = "#7c3aed"
-        pb_bg = "#f5f3ff"
-        pb_title_color = "#5b21b6"
+        pb_heading = "COMPANY RULE VIOLATED" if is_en else "ATURAN PERUSAHAAN DILANGGAR"
+        pb_border = "#ca8a04"
+        pb_bg = "#fefce8"
+        pb_title_color = "#854d0e"
         pb_body_html = "<br/>".join(f"• {_clean_text(v)}" for v in legacy_violated[:3])
     elif pb_findings:
-        pb_heading = "PLAYBOOK CHECK" if is_en else "CEK PLAYBOOK"
+        pb_heading = "COMPANY RULE CHECK" if is_en else "CEK ATURAN PERUSAHAAN"
         pb_border = "#16a34a"
         pb_bg = "#f0fdf4"
         pb_title_color = "#166534"
         pb_body_html = (
-            f"Compliant with {len(pb_findings)} Playbook rule(s)."
+            f"Compliant with {len(pb_findings)} Company rule(s)."
             if is_en
-            else f"Mematuhi {len(pb_findings)} aturan Playbook."
+            else f"Mematuhi {len(pb_findings)} aturan Perusahaan."
         )
     else:
-        pb_heading = "PLAYBOOK RULE CHECK" if is_en else "ATURAN PLAYBOOK"
+        pb_heading = "COMPANY RULE CHECK" if is_en else "ATURAN PERUSAHAAN"
         pb_border = "#94a3b8"
         pb_bg = "#f8fafc"
         pb_title_color = "#475569"
-        pb_body_html = "No Playbook violation flagged." if is_en else "Tidak ada pelanggaran Playbook."
+        pb_body_html = "No Company rule violation flagged." if is_en else "Tidak ada pelanggaran Aturan Perusahaan."
 
     # Plus for Us / Minus for Us boxes
     pros_html = _render_bullets(r.get("kelebihan") or [], "•", "#166534")
@@ -211,7 +211,7 @@ def _render_asymmetric_clause_card(
     rec_note_html = ""
     if redline:
         rec_note_html = (
-            f'<div class="analysis-box" style="margin-top:6pt; background-color:#f0fdf4; border-left:2.5pt solid #16a34a; color:#14532d;">'
+            f'<div class="analysis-box" style="margin-top:6pt; background-color:#eff6ff; border-left:2.5pt solid #2563eb; color:#1e3a8a;">'
             f'<b>{"RECOMMENDED REDLINE" if is_en else "REKOMENDASI REVISI"}:</b><br/>{redline}</div>'
         )
     elif advisory:
