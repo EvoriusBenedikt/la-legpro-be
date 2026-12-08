@@ -1082,27 +1082,39 @@ def _build_clause_result(ctx: dict, ans: dict) -> dict:
     else:
         status_final = "BERESIKO"
 
+    has_internal_ref = any(
+        (r.get("jenis") or "").strip().lower() == "dokumen internal"
+        for r in (ctx.get("supporting_regulations") or [])
+    )
+    matched_rules_ctx = ctx.get("matched_custom_rules") or []
+    has_custom_rules = bool(matched_rules_ctx)
+
     raw_sources = ans.get("violation_sources")
     violation_sources: list[str] = []
     if isinstance(raw_sources, list):
         for s in raw_sources:
             sl = str(s).strip().lower()
+            if sl == "internal_policy" and not (has_internal_ref or has_custom_rules):
+                continue
             if sl in ("internal_policy", "external_regulation") and sl not in violation_sources:
                 violation_sources.append(sl)
-    if not violation_sources and status_final in ("FATAL", "BERESIKO"):
-        violation_sources = ["external_regulation"]
 
     raw_violated_rules = ans.get("violated_rules")
     violated_rules = (
         [str(r).strip() for r in raw_violated_rules if str(r).strip()]
-        if isinstance(raw_violated_rules, list)
+        if has_custom_rules and isinstance(raw_violated_rules, list)
         else []
     )
     if violated_rules and "internal_policy" not in violation_sources:
         violation_sources.append("internal_policy")
 
+    if not violation_sources and status_final in ("FATAL", "BERESIKO"):
+        violation_sources = ["internal_policy"] if has_internal_ref and not any(
+            (r.get("jenis") or "").strip().lower() != "dokumen internal"
+            for r in (ctx.get("supporting_regulations") or [])
+        ) else ["external_regulation"]
+
     violated_rule_categories: list[str] = []
-    matched_rules_ctx = ctx.get("matched_custom_rules") or []
     if "internal_policy" in violation_sources and matched_rules_ctx:
         vr_lower = [v.lower() for v in violated_rules]
         for r in matched_rules_ctx:
@@ -1167,6 +1179,15 @@ def _verify_single_clause(
     if not relevant_refs and not _rules_block:
         return _unregulated_clause_result(ctx)
 
+    has_internal_ref = any(
+        (r.get("jenis") or "").strip().lower() == "dokumen internal"
+        for r in (supporting_regulations or [])
+    )
+    sources_hint = (
+        '["external_regulation" dan/atau "internal_policy" — kosongkan [] jika SESUAI]'
+        if (has_internal_ref or _rules_block)
+        else '["external_regulation" — kosongkan [] jika SESUAI; JANGAN gunakan "internal_policy" karena tidak ada dokumen internal]'
+    )
     combined_regs = "\n\n".join(relevant_refs)
     prompt_verify = (
         "Anda adalah auditor kepatuhan hukum senior Indonesia yang sangat teliti. "
@@ -1209,9 +1230,9 @@ def _verify_single_clause(
         "Kembalikan HANYA JSON berikut (tanpa markdown, tanpa teks lain):\n"
         '{\n'
         '  "status": "SESUAI" | "BERESIKO" | "FATAL" | "TIDAK DIATUR",\n'
-        '  "violation_sources": ["external_regulation" dan/atau "internal_policy" â€” kosongkan [] jika SESUAI],\n'
-        '  "violated_rules": ["judul aturan internal yang dilanggar jika ada, atau []"],\n'
-        '  "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
+        f'  "violation_sources": {sources_hint},\n'
+        + ('  "violated_rules": ["judul aturan internal yang dilanggar jika ada, atau []"],\n' if _rules_block else '')
+        + '  "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
         '  "penjelasan": "penjelasan spesifik 1-2 kalimat merujuk regulasi",\n'
         '  "rekomendasi": "saran perbaikan konkret (kosongkan jika SESUAI)",\n'
         '  "ai_analysis": "dampak bisnis jangka panjang (isi hanya jika BERESIKO atau FATAL)",\n'
@@ -1281,10 +1302,16 @@ def verify_clauses_batch(
 
     from services import custom_rules as _custom_rules
 
+    any_has_rules = False
+    any_has_internal = False
     clause_blocks = []
     for idx, ctx in enumerate(batch_contexts):
         combined_regs = "\n\n".join(ctx["relevant_refs"])
         item_rules = ctx.get("matched_custom_rules") or []
+        if item_rules:
+            any_has_rules = True
+        if any((r.get("jenis") or "").strip().lower() == "dokumen internal" for r in (ctx.get("supporting_regulations") or [])):
+            any_has_internal = True
         rules_block = _custom_rules.format_rules_for_prompt(item_rules, include_fallback=True)
         rules_section = f"\n\nATURAN INTERNAL / PLAYBOOK ITEM {idx} (WAJIB DIPATUHI):\n{rules_block}" if rules_block else ""
         regs_section = f"REGULASI TERKAIT ITEM {idx}:\n{combined_regs}" if combined_regs else f"REGULASI TERKAIT ITEM {idx}: (Tidak ada regulasi eksternal langsung)"
@@ -1294,6 +1321,11 @@ def verify_clauses_batch(
             f"{regs_section}{rules_section}"
         )
 
+    batch_sources_hint = (
+        '["external_regulation" dan/atau "internal_policy" — kosongkan [] jika SESUAI]'
+        if (any_has_internal or any_has_rules)
+        else '["external_regulation" — kosongkan [] jika SESUAI; JANGAN gunakan "internal_policy" karena tidak ada dokumen internal]'
+    )
     items_text = "\n\n".join(clause_blocks)
     prompt_batch = (
         "Anda adalah auditor kepatuhan hukum senior Indonesia yang sangat teliti. "
@@ -1332,9 +1364,9 @@ def verify_clauses_batch(
         '    {\n'
         '      "id": 0,\n'
         '      "status": "SESUAI" | "BERESIKO" | "FATAL" | "TIDAK DIATUR",\n'
-        '      "violation_sources": ["external_regulation" dan/atau "internal_policy" â€” kosongkan [] jika SESUAI],\n'
-        '      "violated_rules": ["judul aturan internal/playbook yang dilanggar, kosongkan [] jika tidak ada"],\n'
-        '      "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
+        f'      "violation_sources": {batch_sources_hint},\n'
+        + ('      "violated_rules": ["judul aturan internal/playbook yang dilanggar, kosongkan [] jika tidak ada"],\n' if any_has_rules else '')
+        + '      "pasal_regulasi_terkait": "misal: Pasal 15 ayat (3) PP 45/2015",\n'
         '      "penjelasan": "penjelasan spesifik 1-2 kalimat merujuk regulasi",\n'
         '      "rekomendasi": "saran perbaikan konkret (kosongkan jika SESUAI)",\n'
         '      "ai_analysis": "dampak bisnis jangka panjang (isi hanya jika BERESIKO atau FATAL)",\n'

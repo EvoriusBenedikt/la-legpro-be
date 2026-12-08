@@ -352,7 +352,8 @@ class PasswordChange(BaseModel):
 class UserLogin(BaseModel):
     # No strength rule and no minimum length beyond 1: legacy short passwords
     # must still log in. Only size caps, to bound bcrypt work and DB input.
-    username: str = Field(min_length=1, max_length=64)
+    # Accepts a username or an email address (hence the 254 cap).
+    username: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1)
 
     @field_validator("username")
@@ -565,9 +566,9 @@ def login(user: UserLogin, request: Request):
         "       GREATEST(1, COALESCE(CEIL(EXTRACT(EPOCH FROM (u.locked_until - now())))::int, 1)) AS retry_after "
         "FROM users u "
         "LEFT JOIN companies c ON c.id = u.company_id "
-        "WHERE lower(u.username) = lower(%s) "
-        "ORDER BY (u.username = %s) DESC, u.created_at ASC LIMIT 1",
-        (user.username, user.username)
+        "WHERE lower(u.username) = lower(%s) OR lower(u.email) = lower(%s) "
+        "ORDER BY (lower(u.username) = lower(%s)) DESC, (u.username = %s) DESC, u.created_at ASC LIMIT 1",
+        (user.username, user.username, user.username, user.username)
     )
     attempt = None
     if row is None:
