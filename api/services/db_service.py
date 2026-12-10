@@ -91,6 +91,10 @@ def init_main_db():
             "CREATE INDEX IF NOT EXISTS idx_summary_reports_report_doc "
             "ON contract_summary_reports (report_id, document_id, created_at DESC)"
         )
+        pg_service.execute(
+            "ALTER TABLE contract_summary_reports "
+            "ADD COLUMN IF NOT EXISTS lp_payload_json JSONB"
+        )
     except Exception as e:
         print(f"Warning: contract_summary_reports schema ensure: {e}")
 

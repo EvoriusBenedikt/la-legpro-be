@@ -6,7 +6,15 @@
   <style>
     @page {
       size: A4;
-      margin: 18mm 10mm 12mm 14mm;
+      margin: 18mm 10mm 16mm 14mm;
+      @bottom-left {
+        content: "Hak Milik Legal & Corporate Administration\A Harap dikembalikan setelah selesai penandatanganan Perjanjian.";
+        white-space: pre;
+        font-family: "Trebuchet MS", "Noto Sans", Arial, sans-serif;
+        font-size: 7.5pt;
+        font-style: italic;
+        color: #374151;
+      }
     }
     * {
       box-sizing: border-box;
@@ -32,6 +40,9 @@
       border-collapse: collapse;
       table-layout: fixed;
       margin-bottom: 10px;
+    }
+    table.lp-table thead {
+      display: table-header-group;
     }
     table.lp-table th,
     table.lp-table td {
@@ -61,18 +72,96 @@
       margin: 10px 0 6px 0;
       font-size: 9.5pt;
     }
-    table.lp-notes tbody tr {
-      break-inside: avoid;
-      page-break-inside: avoid;
-    }
     table.lp-notes tbody td {
       min-height: 32px;
-      white-space: pre-line;
     }
-    .lp-signoff {
+    .lp-summary-item {
+      margin: 0 0 6px 0;
+    }
+    .lp-summary-item:last-child {
+      margin-bottom: 0;
+    }
+    .lp-summary-missing {
+      font-weight: 700;
+    }
+    .lp-note-group {
+      margin: 0 0 6px 0;
+    }
+    .lp-note-group:last-child {
+      margin-bottom: 0;
+    }
+    .lp-note-num {
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+    .lp-dasar {
+      color: #4b5563;
+      font-style: italic;
+    }
+    .lp-konfirmasi {
+      font-style: italic;
+      margin: 0 0 6px 0;
+      color: #1f2937;
+    }
+    ul.lp-note-list {
+      margin: 0;
+      padding-left: 14px;
+      list-style-type: disc;
+    }
+    ul.lp-note-list li {
+      margin-bottom: 4px;
+    }
+    ul.lp-note-list li:last-child {
+      margin-bottom: 0;
+    }
+    .lp-ref {
+      font-weight: 700;
+    }
+    .lp-rec-label {
+      font-weight: 700;
+    }
+    .risk-tinggi {
+      font-weight: 700;
+      color: #B91C1C;
+    }
+    .risk-menengah {
+      font-weight: 700;
+      color: #B45309;
+    }
+    .risk-rendah {
+      font-weight: 700;
+      color: #0F766E;
+    }
+    .lp-muted {
+      color: #6b7280;
+      font-style: italic;
+    }
+    .lp-signoff-wrap {
       break-inside: avoid;
       page-break-inside: avoid;
       margin-top: 10px;
+    }
+    .lp-extra-notes td {
+      height: 76px;
+      vertical-align: top;
+    }
+    .lp-ket-list {
+      margin: 0;
+      padding-left: 14px;
+      list-style-type: disc;
+    }
+    .lp-ket-list li {
+      margin-bottom: 3px;
+    }
+    .lp-ket-list li:last-child {
+      margin-bottom: 0;
+    }
+    .lp-paraf-img {
+      max-height: 36px;
+      max-width: 100%;
+      object-fit: contain;
+      display: block;
+      margin: 0 auto;
     }
     .lp-signoff-box td {
       height: 46px;
@@ -91,29 +180,45 @@
       <col style="width: 23%" />
     </colgroup>
     <tbody>
+      {% set persetujuan_list = payload.persetujuan if payload.persetujuan else [{}, {}, {}, {}] %}
       <tr>
-        <td class="lp-label lp-center" rowspan="5">Persetujuan</td>
+        <td class="lp-label lp-center" rowspan="{{ (persetujuan_list | length) + 1 }}">Persetujuan</td>
         <th scope="col">Kepada</th>
         <th scope="col">Tanggal</th>
         <th scope="col">Paraf</th>
       </tr>
-      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
-      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
-      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
-      <tr class="lp-blank-row"><td></td><td></td><td></td></tr>
+      {% for p_item in persetujuan_list %}
+        <tr class="lp-blank-row">
+          <td>{{ p_item.kepada or '' }}</td>
+          <td>{{ p_item.tanggal or '' }}</td>
+          <td style="text-align: center;">
+            {% if p_item.paraf and p_item.paraf.startswith('data:image/') %}
+              <img src="{{ p_item.paraf }}" alt="Paraf" class="lp-paraf-img" style="max-height: 22px;" />
+            {% else %}
+              {{ p_item.paraf or '' }}
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
       <tr class="lp-blank-row">
         <td class="lp-label">Mengetahui</td>
-        <td></td>
-        <td></td>
-        <td></td>
+        <td>{{ payload.mengetahui.kepada if payload.mengetahui else '' }}</td>
+        <td>{{ payload.mengetahui.tanggal if payload.mengetahui else '' }}</td>
+        <td style="text-align: center;">
+          {% if payload.mengetahui and payload.mengetahui.paraf and payload.mengetahui.paraf.startswith('data:image/') %}
+            <img src="{{ payload.mengetahui.paraf }}" alt="Paraf" class="lp-paraf-img" style="max-height: 22px;" />
+          {% else %}
+            {{ payload.mengetahui.paraf if payload.mengetahui else '' }}
+          {% endif %}
+        </td>
       </tr>
       <tr>
-        <td class="lp-label">Perihal</td>
+        <td class="lp-label">Dokumen</td>
         <td colspan="3">{{ payload.perihal }}</td>
       </tr>
       <tr>
-        <td class="lp-label">Para Pihak</td>
-        <td colspan="3" style="white-space: pre-line;">{{ payload.para_pihak }}</td>
+        <td class="lp-label">Mitra</td>
+        <td colspan="3" style="white-space: pre-line; font-weight: 700;">{{ payload.para_pihak }}</td>
       </tr>
       <tr>
         <td class="lp-label">Nomor</td>
@@ -129,79 +234,168 @@
       </tr>
       <tr>
         <td class="lp-label">Keterangan</td>
-        <td colspan="3" style="white-space: pre-line;">{{ payload.keterangan }}</td>
+        <td colspan="3">
+          <ul class="lp-ket-list">
+            {% for line in payload.keterangan.splitlines() %}
+              {% set clean = line.strip() %}
+              {% if clean %}
+                <li>{{ clean[2:] if clean.startswith('- ') else clean }}</li>
+              {% endif %}
+            {% endfor %}
+          </ul>
+        </td>
       </tr>
     </tbody>
   </table>
 
   <p class="lp-intro">
-    Berikut catatan Legal yang harus mendapatkan konfirmasi dan diperhatikan oleh user LINTASARTA yaitu sebagai berikut:
+    <strong>Berikut adalah hal yang kami catat untuk diperhatikan dan disepakati.</strong>
   </p>
 
-  <!-- Table 2: Summary Perjanjian & Catatan Legal -->
+  <!-- Table 2: No. | Pasal | Catatan Legal | Keterangan User | Paraf User -->
   <table class="lp-table lp-notes">
     <colgroup>
-      <col style="width: 48%" />
-      <col style="width: 28%" />
+      <col style="width: 5%" />
+      <col style="width: 35%" />
+      <col style="width: 36%" />
       <col style="width: 15%" />
       <col style="width: 9%" />
     </colgroup>
     <thead>
       <tr>
-        <th scope="col">Summary Perjanjian</th>
+        <th scope="col">No.</th>
+        <th scope="col">Pasal</th>
         <th scope="col">Catatan Legal</th>
         <th scope="col">Keterangan User</th>
-        <th scope="col">Paraf</th>
+        <th scope="col">Paraf User</th>
       </tr>
     </thead>
     <tbody>
       {% if payload.rows %}
         {% for row in payload.rows %}
-          <tr>
-            <td>{{ row.summary_perjanjian }}</td>
-            <td>{{ row.catatan_legal }}</td>
-            <td></td>
-            <td></td>
+          {% set row_idx = loop.index %}
+          {% set prefix = row_idx ~ '.' %}
+          {% set raw_pasal = row.summary_perjanjian.strip() %}
+          {% set pasal_text = raw_pasal[prefix|length:].strip() if raw_pasal.startswith(prefix) else raw_pasal %}
+          <tr style="break-inside: avoid; page-break-inside: avoid;">
+            <td style="text-align: center;">{{ row_idx }}.</td>
+            <td>
+              <p class="lp-summary-item {% if row.is_missing_clauses_row %}lp-summary-missing{% endif %}">
+                {% if ': ' in pasal_text and not row.is_missing_clauses_row %}
+                  {% set lead, rest = pasal_text.split(': ', 1) %}
+                  <strong>{{ lead }}:</strong> {{ rest }}
+                {% else %}
+                  {{ pasal_text }}
+                {% endif %}
+              </p>
+            </td>
+            <td>
+              {% if row.notes and row.notes | length == 1 %}
+                {% set note = row.notes[0] %}
+                <p class="lp-summary-item">
+                  <span class="lp-ref">[{{ note.referensi }}]</span>
+                  <span class="risk-{{ note.risk_level | lower }}">[Risiko {{ note.risk_level }}]</span>
+                  {{ note.celah_atau_risiko }}
+                  {% if note.dasar_hukum %}
+                    <span class="lp-rec-label">Dasar Regulasi:</span> <span class="lp-dasar">{{ note.dasar_hukum }}.</span>
+                  {% endif %}
+                  {% if note.rekomendasi_konkret %}
+                    <span class="lp-rec-label">Rekomendasi:</span> {{ note.rekomendasi_konkret }}
+                  {% endif %}
+                </p>
+              {% elif row.notes and row.notes | length > 1 %}
+                <ol class="lp-note-list" type="a">
+                  {% for note in row.notes %}
+                    <li>
+                      <span class="lp-ref">[{{ note.referensi }}]</span>
+                      <span class="risk-{{ note.risk_level | lower }}">[Risiko {{ note.risk_level }}]</span>
+                      {{ note.celah_atau_risiko }}
+                      {% if note.dasar_hukum %}
+                        <span class="lp-rec-label">Dasar Regulasi:</span> <span class="lp-dasar">{{ note.dasar_hukum }}.</span>
+                      {% endif %}
+                      {% if note.rekomendasi_konkret %}
+                        <span class="lp-rec-label">Rekomendasi:</span> {{ note.rekomendasi_konkret }}
+                      {% endif %}
+                    </li>
+                  {% endfor %}
+                </ol>
+              {% elif row.catatan_legal == "Tidak ada catatan khusus." %}
+                <p class="lp-summary-item"><span class="lp-muted">{{ row.catatan_legal }}</span></p>
+              {% else %}
+                <p class="lp-summary-item" style="white-space: pre-line;">{{ row.catatan_legal }}</p>
+              {% endif %}
+            </td>
+            <td style="white-space: pre-line;">{{ row.keterangan_user or '' }}</td>
+            <td style="text-align: center;">
+              {% if row.paraf_user and row.paraf_user.startswith('data:image/') %}
+                <img src="{{ row.paraf_user }}" alt="Paraf User" class="lp-paraf-img" />
+              {% else %}
+                {{ row.paraf_user or '' }}
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
       {% else %}
         <tr>
+          <td style="text-align: center;">-</td>
           <td colspan="2">Tidak ditemukan klausul berisiko tinggi atau menengah pada hasil analisis.</td>
           <td></td>
           <td></td>
         </tr>
       {% endif %}
+      <tr class="lp-extra-notes" style="break-inside: avoid; page-break-inside: avoid;">
+        <td colspan="5">
+          <div>Catatan Tambahan (Jika ada):</div>
+          {% if payload.catatan_tambahan %}
+            <div style="white-space: pre-line; margin-top: 4px;">{{ payload.catatan_tambahan }}</div>
+          {% endif %}
+        </td>
+      </tr>
     </tbody>
   </table>
 
   <!-- Table 3: Diperiksa & dibuat oleh -->
-  <table class="lp-table lp-signoff">
-    <colgroup>
-      <col style="width: 16%" />
-      <col style="width: 19%" />
-      <col style="width: 23%" />
-      <col style="width: 20%" />
-      <col style="width: 22%" />
-    </colgroup>
-    <tbody>
-      <tr>
-        <td class="lp-label lp-center" rowspan="3">Diperiksa &amp; dibuat oleh</td>
-        <th colspan="2">LEGAL&amp;CORPORATE ADM SENIOR MANAGER</th>
-        <th colspan="2">PEMBUAT</th>
-      </tr>
-      <tr>
-        <th>Tanggal</th>
-        <th>Paraf/Inisial</th>
-        <th>Tanggal</th>
-        <th>Paraf/Inisial</th>
-      </tr>
-      <tr class="lp-signoff-box">
-        <td></td>
-        <td></td>
-        <td></td>
-        <td></td>
-      </tr>
-    </tbody>
-  </table>
+  <div class="lp-signoff-wrap">
+    <table class="lp-table lp-signoff">
+      <colgroup>
+        <col style="width: 16%" />
+        <col style="width: 19%" />
+        <col style="width: 23%" />
+        <col style="width: 20%" />
+        <col style="width: 22%" />
+      </colgroup>
+      <tbody>
+        <tr>
+          <td class="lp-label lp-center" rowspan="3">Diperiksa &amp; dibuat oleh</td>
+          <th colspan="2">LEGAL &amp; CORPORATE GOVERNANCE SENIOR MANAGER</th>
+          <th colspan="2">Pembuat</th>
+        </tr>
+        <tr>
+          <th>Tanggal</th>
+          <th>Paraf / Inisial</th>
+          <th>Tanggal</th>
+          <th>Paraf/Inisial</th>
+        </tr>
+        <tr class="lp-signoff-box">
+          <td style="text-align: center; vertical-align: middle;">{{ payload.signoff.manager.tanggal if payload.signoff else '' }}</td>
+          <td style="text-align: center; vertical-align: middle;">
+            {% if payload.signoff and payload.signoff.manager.paraf and payload.signoff.manager.paraf.startswith('data:image/') %}
+              <img src="{{ payload.signoff.manager.paraf }}" alt="Paraf Manager" class="lp-paraf-img" />
+            {% else %}
+              {{ payload.signoff.manager.paraf if payload.signoff else '' }}
+            {% endif %}
+          </td>
+          <td style="text-align: center; vertical-align: middle;">{{ payload.signoff.pembuat.tanggal if payload.signoff else '' }}</td>
+          <td style="text-align: center; vertical-align: middle;">
+            {% if payload.signoff and payload.signoff.pembuat.paraf and payload.signoff.pembuat.paraf.startswith('data:image/') %}
+              <img src="{{ payload.signoff.pembuat.paraf }}" alt="Paraf Pembuat" class="lp-paraf-img" />
+            {% else %}
+              {{ payload.signoff.pembuat.paraf if payload.signoff else '' }}
+            {% endif %}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 </body>
 </html>

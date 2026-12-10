@@ -1316,6 +1316,36 @@ def _attach_regulation_metadata(contexts: List[dict]) -> None:
         print(f"Regulation metadata lookup for chat sources failed: {e}")
 
 
+_SYNTHETIC_REG_CODE_RE = re.compile(r"^[A-Z]{2,10}-[0-9a-f]{6,12}$", re.IGNORECASE)
+
+
+def normalize_regulation_nomor(nomor: str, judul: str = "", jenis: str = "") -> str:
+    """Replace synthetic scraper hash codes (e.g. POJK-2d58b47b) with the real regulation number & title."""
+    raw_nomor = (nomor or "").strip()
+    raw_judul = (judul or "").strip()
+    raw_jenis = (jenis or "").strip()
+
+    if raw_nomor and not _SYNTHETIC_REG_CODE_RE.match(raw_nomor):
+        if raw_judul and raw_nomor.lower() not in raw_judul.lower():
+            tentang_match = re.search(r"\btentang\b.*", raw_judul, re.IGNORECASE)
+            if tentang_match:
+                tentang_part = tentang_match.group(0).strip()
+                if len(tentang_part) > 100:
+                    tentang_part = tentang_part[:97].rstrip() + "..."
+                return f"{raw_nomor} {tentang_part}"
+        return raw_nomor
+
+    if raw_judul:
+        clean_title = re.sub(r"\s+", " ", raw_judul).strip()
+        if len(clean_title) > 120:
+            clean_title = clean_title[:117].rstrip() + "..."
+        return clean_title
+
+    if raw_jenis:
+        return raw_jenis
+    return raw_nomor
+
+
 def _attach_filenames(contexts: List[dict]) -> None:
     """Backwards-compatible wrapper for _attach_regulation_metadata."""
     _attach_regulation_metadata(contexts)
@@ -1748,7 +1778,7 @@ def retrieve_contexts(
                             "doc_id": best_reg_id,
                             "text": _tag_version_text(full_text, v_label, app_status),
                             "jenis": best_top_meta["jenis"] or '',
-                            "nomor": best_top_meta["nomor"] or '',
+                            "nomor": normalize_regulation_nomor(best_top_meta["nomor"] or '', best_top_meta["judul"] or '', best_top_meta["jenis"] or ''),
                             "sektor": best_top_meta["sektor"] or '',
                             "judul": best_top_meta["judul"] or '',
                             "version_label": v_label,
@@ -1807,7 +1837,7 @@ def retrieve_contexts(
                 "source_ref": src_ref,
                 "text": window_doc,
                 "jenis": meta["jenis"] or '',
-                "nomor": meta["nomor"] or '',
+                "nomor": normalize_regulation_nomor(meta["nomor"] or '', meta["judul"] or '', meta["jenis"] or ''),
                 "sektor": meta["sektor"] or '',
                 "judul": meta["judul"] or '',
                 "pasal_number": meta.get("pasal_number"),
@@ -1888,7 +1918,7 @@ def retrieve_contexts(
                     "source_ref": src_ref,
                     "text": _tag_version_text(txt, v_label, app_status),
                     "jenis": row["jenis"] or '',
-                    "nomor": row["nomor"] or '',
+                    "nomor": normalize_regulation_nomor(row["nomor"] or '', row["judul"] or '', row["jenis"] or ''),
                     "sektor": row["sektor"] or '',
                     "judul": row["judul"] or '',
                     "pasal_number": row.get("pasal_number"),
