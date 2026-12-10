@@ -145,6 +145,30 @@ def _source_matches(ref_name: str, supplied_sources: list[dict[str, str]]) -> bo
 
 # ── Case 8: Draft SOP dari Regulasi ───────────────────────────────────────────
 
+DOCUMENT_LEVEL_RUBRICS: dict[str, str] = {
+    "KEBIJAKAN": "Level KEBIJAKAN: fokus pada prinsip utama, batasan risk appetite, tata kelola Direksi/Dewan Komisaris, dan pengawasan strategis.",
+    "BPP": "Level BPP (Buku Pedoman Perusahaan): fokus pada pedoman tingkat divisi, penerjemahan kebijakan, standar kontrol end-to-end, serta peran dan tanggung jawab.",
+    "SOP": "Level SOP: fokus pada alur kerja operasional langkah demi langkah dengan kontrol Maker-Checker-Approver, input/output, SLA, dan formulir.",
+    "JUKNIS": "Level JUKNIS (Petunjuk Teknis): fokus pada instruksi eksekusi teknis/sistem secara granular, penanganan kasus khusus, dan checklist layar/field.",
+}
+
+
+def sanitize_mermaid_flowchart(raw: Optional[str]) -> str:
+    """Validate and sanitize a Mermaid flowchart definition (strip click/href/script)."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if not re.match(r"^(flowchart|graph)\s+", text, re.IGNORECASE):
+        return ""
+    safe_lines: list[str] = []
+    for line in text.splitlines():
+        low = line.strip().lower()
+        if low.startswith("click ") or "href" in low or "<script" in low or "javascript:" in low:
+            continue
+        safe_lines.append(line)
+    return "\n".join(safe_lines).strip()
+
+
 def generate_sop_draft(
     prompt: str,
     reg_ids: Optional[list[str]] = None,
@@ -152,6 +176,7 @@ def generate_sop_draft(
     example_sop_text: Optional[str] = None,
     template_structure: Optional[dict[str, Any]] = None,
     current_user: Optional[dict] = None,
+    document_level: str = "SOP",
 ) -> dict[str, Any]:
     """Case 8: Generate a structured 7-section SOP draft grounded in regulations with traceability."""
     sources = _load_regulation_texts(
@@ -249,16 +274,21 @@ def generate_sop_draft(
             if not isinstance(row, dict):
                 continue
             reg_src = str(row.get("regulation_source") or "").strip()
+            pasal_ayat = str(row.get("pasal_ayat") or "-").strip()
             verified = _source_matches(reg_src, sources) if sources else False
+            grounding = _extract_grounding_excerpt(reg_src, pasal_ayat, sources) if sources else {}
             matrix.append(
                 {
                     "obligation_id": str(row.get("obligation_id") or f"OBL-{idx:02d}"),
                     "regulation_source": reg_src,
-                    "pasal_ayat": str(row.get("pasal_ayat") or "-").strip(),
+                    "pasal_ayat": pasal_ayat,
                     "obligation_summary": str(row.get("obligation_summary") or "").strip(),
                     "sop_section": str(row.get("sop_section") or "").strip(),
                     "sop_clause_ref": str(row.get("sop_clause_ref") or "-").strip(),
                     "source_verified": verified,
+                    "matched_source_name": grounding.get("matched_source_name"),
+                    "matched_pasal": grounding.get("matched_pasal"),
+                    "source_excerpt": grounding.get("source_excerpt"),
                 }
             )
 
@@ -274,15 +304,30 @@ def generate_sop_draft(
 
     draft_markdown = "\n".join(md_parts).strip()
     draft_html = markdown_to_sop_html(draft_markdown, draft_banner=True)
+    raci_matrix = parsed.get("raci_matrix") if isinstance(parsed.get("raci_matrix"), list) else []
+    sla_table = parsed.get("sla_table") if isinstance(parsed.get("sla_table"), list) else []
+    process_flow_mermaid = sanitize_mermaid_flowchart(
+        parsed.get("process_flow_mermaid") if isinstance(parsed.get("process_flow_mermaid"), str) else ""
+    )
+    regulatory_conflicts = (
+        parsed.get("regulatory_conflicts")
+        if isinstance(parsed.get("regulatory_conflicts"), list)
+        else []
+    )
 
     return {
         "title": title,
+        "document_level": document_level if document_level in DOCUMENT_LEVEL_RUBRICS else "SOP",
         "document_number_placeholder": doc_num,
         "approval_status": APPROVAL_STATUS_DRAFT,
         "auto_approved": False,
         "sections": normalized_sections,
         "missing_mandatory_sections": missing_sections,
         "traceability_matrix": matrix,
+        "raci_matrix": raci_matrix,
+        "sla_table": sla_table,
+        "process_flow_mermaid": process_flow_mermaid,
+        "regulatory_conflicts": regulatory_conflicts,
         "sources_used": [s["name"] for s in sources],
         "draft_markdown": draft_markdown,
         "draft_html": draft_html,
@@ -837,4 +882,241 @@ def validate_sop_draft(
             "by_category": by_category,
             "by_severity": by_severity,
         },
+    }
+
+
+# ── Phase 2: Grounding Excerpts, Section Editing, Targeted Regen & Validation Patch ──
+
+def _extract_grounding_excerpt(
+    ref_name: str,
+    pasal_ayat: str,
+    supplied_sources: list[dict[str, str]],
+    window: int = 200,
+) -> dict[str, Any]:
+    """Return verbatim ~400-char grounding excerpt from supplied sources if matched."""
+    if not supplied_sources:
+        return {"matched_source_name": None, "matched_pasal": None, "source_excerpt": None}
+
+    matched_src: Optional[dict[str, str]] = None
+    ref_norm = _normalize_ws(ref_name or "")
+    ref_tokens = set(_normalize_tokens(ref_name or ""))
+    for idx, src in enumerate(supplied_sources, start=1):
+        sname = src.get("name") or ""
+        sname_norm = _normalize_ws(sname)
+        if ref_norm and (ref_norm == f"r{idx}" or ref_norm in sname_norm or sname_norm in ref_norm):
+            matched_src = src
+            break
+        stoks = set(_normalize_tokens(sname))
+        if ref_tokens and stoks and len(ref_tokens & stoks) >= min(2, len(ref_tokens)):
+            matched_src = src
+            break
+    if not matched_src:
+        matched_src = supplied_sources[0]
+
+    body = matched_src.get("text") or ""
+    if not body:
+        return {
+            "matched_source_name": matched_src.get("name"),
+            "matched_pasal": pasal_ayat or None,
+            "source_excerpt": None,
+        }
+
+    needle = (pasal_ayat or "").strip()
+    pos = -1
+    if needle:
+        m = re.search(re.escape(needle), body, re.IGNORECASE)
+        if m:
+            pos = m.start()
+        else:
+            pm = re.search(r"Pasal\s+\d+[A-Za-z]?", needle, re.IGNORECASE)
+            if pm:
+                m2 = re.search(re.escape(pm.group(0)), body, re.IGNORECASE)
+                if m2:
+                    pos = m2.start()
+
+    if pos >= 0:
+        start = max(0, pos - window)
+        end = min(len(body), pos + window)
+        excerpt = body[start:end].strip()
+    else:
+        excerpt = body[: window * 2].strip()
+
+    return {
+        "matched_source_name": matched_src.get("name"),
+        "matched_pasal": needle or None,
+        "source_excerpt": excerpt,
+    }
+
+
+def _rebuild_markdown_from_sections(title: str, doc_num: str, sections: dict[str, Any]) -> str:
+    """Deterministically assemble full SOP Markdown from structured sections dict."""
+    lines = [f"# {title or 'Draft SOP'}"]
+    if doc_num:
+        lines.append(f"**Nomor Dokumen:** {doc_num}")
+    lines.append("")
+    for key, sec in (sections or {}).items():
+        if not isinstance(sec, dict):
+            continue
+        heading = str(sec.get("heading") or key).strip()
+        body = str(sec.get("content_markdown") or "").strip()
+        lines.append(f"## {heading}")
+        lines.append(body)
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def update_sop_run_section(
+    result: dict[str, Any],
+    section_key: str,
+    content_markdown: str,
+) -> dict[str, Any]:
+    """Deterministically update one section of a draft run, re-render HTML, and preserve non-approval."""
+    updated = dict(result or {})
+    sections = dict(updated.get("sections") or {})
+    if section_key not in sections:
+        raise ValueError(f"Bagian '{section_key}' tidak ditemukan dalam dokumen.")
+
+    sec_obj = dict(sections[section_key] or {})
+    sec_obj["content_markdown"] = content_markdown
+    sections[section_key] = sec_obj
+    updated["sections"] = sections
+
+    title = str(updated.get("title") or "Draft SOP")
+    doc_num = str(updated.get("document_number_placeholder") or "")
+    full_md = _rebuild_markdown_from_sections(title, doc_num, sections)
+    updated["draft_markdown"] = full_md
+    updated["draft_html"] = markdown_to_sop_html(full_md)
+    updated["approval_status"] = APPROVAL_STATUS_DRAFT
+    updated["auto_approved"] = False
+    return updated
+
+
+def regenerate_sop_run_section(
+    result: dict[str, Any],
+    section_key: str,
+    instruction: str,
+    preserve_citations: bool = True,
+) -> tuple[dict[str, Any], str]:
+    """Targeted low-temp LLM regeneration of a single section, preserving all sibling sections verbatim."""
+    sections = dict((result or {}).get("sections") or {})
+    if section_key not in sections:
+        raise ValueError(f"Bagian '{section_key}' tidak ditemukan dalam dokumen.")
+
+    target_sec = dict(sections[section_key] or {})
+    before_text = str(target_sec.get("content_markdown") or "")
+    sibling_outline = "\n".join(
+        f"- {k}: {(v or {}).get('heading', k)}"
+        for k, v in sections.items()
+        if k != section_key and isinstance(v, dict)
+    )
+
+    system_msg = (
+        "Anda adalah spesialis penyusunan SOP/BPP perbankan Indonesia. "
+        "Tugas Anda HANYA memperbarui satu bagian SOP sesuai instruksi pengguna tanpa mengubah bagian lain. "
+        "Kembalikan JSON ketat: {\"content_markdown\": \"...\"}."
+    )
+    user_msg = (
+        f"JUDUL DOKUMEN: {(result or {}).get('title', 'Draft SOP')}\n"
+        f"BAGIAN YANG DIPERBARUI: {target_sec.get('heading', section_key)} (key={section_key})\n"
+        f"OUTLINE BAGIAN LAIN (jangan diduplikasi):\n{sibling_outline}\n\n"
+        f"ISI SAAT INI:\n{before_text}\n\n"
+        f"INSTRUKSI PERBAIKAN: {instruction}\n"
+        f"PERTAHANKAN SITASI REGULASI: {'Ya' if preserve_citations else 'Opsional'}\n"
+    )
+
+    raw_resp = call_llm(
+        [{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}],
+        temperature=0.1,
+    )
+    parsed = extract_json(raw_resp)
+    new_content = ""
+    if isinstance(parsed, dict) and isinstance(parsed.get("content_markdown"), str):
+        new_content = parsed["content_markdown"].strip()
+    elif isinstance(raw_resp, str) and raw_resp.strip() and not raw_resp.strip().startswith("{"):
+        new_content = raw_resp.strip()
+    if not new_content:
+        raise ValueError("AI tidak menghasilkan konten baru untuk bagian ini. Silakan coba lagi.")
+
+    updated = update_sop_run_section(result, section_key, new_content)
+    diff_lines = list(
+        difflib.unified_diff(
+            before_text.splitlines(),
+            new_content.splitlines(),
+            fromfile=f"{section_key}_before",
+            tofile=f"{section_key}_after",
+            lineterm="",
+        )
+    )
+    return updated, "\n".join(diff_lines)
+
+
+def apply_validation_fixes_to_draft(
+    draft_text: str,
+    findings: list[dict[str, Any]],
+    selected_indices: list[int],
+    internal_decisions: Optional[dict[str, str]] = None,
+    title: str = "Draft SOP (Diperbaiki)",
+) -> dict[str, Any]:
+    """Apply selected validation findings + internal decisions to produce a patched draft & unified diff."""
+    decisions = internal_decisions or {}
+    chosen: list[dict[str, Any]] = []
+    for idx in selected_indices:
+        if 0 <= idx < len(findings):
+            item = dict(findings[idx])
+            if str(idx) in decisions and decisions[str(idx)].strip():
+                item["internal_decision"] = decisions[str(idx)].strip()
+            chosen.append(item)
+
+    if not chosen:
+        raise ValueError("Pilih minimal satu temuan validasi untuk diterapkan.")
+
+    findings_block = json.dumps(chosen, ensure_ascii=False, indent=2)
+    system_msg = (
+        "Anda adalah spesialis kepatuhan SOP/BPP perbankan Indonesia. "
+        "Terapkan perbaikan pada draf SOP berdasarkan temuan validasi yang dipilih dan keputusan internal bank. "
+        "Jangan menghapus bagian lain yang tidak terdampak. "
+        "Kembalikan JSON ketat: {\"title\": \"...\", \"draft_markdown\": \"...\", \"applied_summary\": [\"...\"]}."
+    )
+    user_msg = (
+        f"DRAF SOP SAAT INI:\n{(draft_text or '')[:14000]}\n\n"
+        f"TEMUAN VALIDASI & KEPUTUSAN INTERNAL YANG HARUS DITERAPKAN:\n{findings_block}"
+    )
+
+    raw_resp = call_llm(
+        [{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}],
+        temperature=0.1,
+    )
+    parsed = extract_json(raw_resp)
+    patched_md = ""
+    patched_title = title
+    applied_summary: list[str] = []
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("draft_markdown"), str) and parsed["draft_markdown"].strip():
+            patched_md = parsed["draft_markdown"].strip()
+        if isinstance(parsed.get("title"), str) and parsed["title"].strip():
+            patched_title = parsed["title"].strip()
+        if isinstance(parsed.get("applied_summary"), list):
+            applied_summary = [str(x) for x in parsed["applied_summary"] if x]
+
+    if not patched_md:
+        patched_md = draft_text
+
+    diff_unified = "\n".join(
+        difflib.unified_diff(
+            (draft_text or "").splitlines(),
+            patched_md.splitlines(),
+            fromfile="v1_before",
+            tofile="v2_after",
+            lineterm="",
+        )
+    )
+    return {
+        "title": patched_title,
+        "draft_markdown": patched_md,
+        "draft_html": markdown_to_sop_html(patched_md),
+        "diff_unified": diff_unified,
+        "applied_summary": applied_summary,
+        "applied_findings_count": len(chosen),
+        "approval_status": APPROVAL_STATUS_DRAFT,
+        "auto_approved": False,
     }

@@ -428,6 +428,7 @@ def query_qa_audit_logs(
             q.workspace_id,
             q.report_id,
             q.doc_id,
+            ch.filename AS report_filename,
             q.question_text,
             q.answer_text,
             q.sources_json,
@@ -442,6 +443,7 @@ def query_qa_audit_logs(
             q.topic_source
         FROM ai_qa_audit_logs q
         LEFT JOIN users u ON u.id = q.user_id
+        LEFT JOIN compliance_history ch ON ch.id = q.report_id
         WHERE {where_sql}
         ORDER BY q.created_at DESC, q.id DESC
         LIMIT %s OFFSET %s
@@ -516,6 +518,7 @@ def export_qa_audit_logs(
             q.workspace_id,
             q.report_id,
             q.doc_id,
+            ch.filename AS report_filename,
             q.question_text,
             q.answer_text,
             q.sources_json,
@@ -530,6 +533,7 @@ def export_qa_audit_logs(
             q.topic_source
         FROM ai_qa_audit_logs q
         LEFT JOIN users u ON u.id = q.user_id
+        LEFT JOIN compliance_history ch ON ch.id = q.report_id
         WHERE {where_sql}
         ORDER BY q.created_at DESC, q.id DESC
         LIMIT %s

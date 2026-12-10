@@ -2163,6 +2163,7 @@ def _run_analyze_pass(
     skor_posisi = round(((menguntungkan_count - merugikan_count) / max(len(results), 1)) * 100)
 
     summary = {
+        "filename": clean_filename,
         "jenis_dokumen": doc_type,
         "pihak_pertama": pihak_1,
         "pihak_kedua": pihak_2,
@@ -2221,9 +2222,9 @@ def _run_analyze_pass(
             flow_type="check_compliance",
             workspace_id=workspace_id,
             report_id=report_id,
-            doc_id=summary.get("history_id") or summary.get("filename"),
+            doc_id=summary.get("history_id") or clean_filename,
             question_text=(
-                f"Compliance check: {summary.get('filename', 'document')} "
+                f"Compliance check: {clean_filename} "
                 f"(type={detected_contract_type}, pihak_kita={summary.get('pihak_kita', '')})"
             ),
             answer_text=json.dumps(

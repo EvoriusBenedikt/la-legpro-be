@@ -531,3 +531,86 @@ def export_compliance_matrix_docx(matrix_result: dict[str, Any]) -> bytes:
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+def export_revision_comparison_docx(run_data: dict[str, Any]) -> bytes:
+    """Export Landscape A4 Matriks Sandingan (Lama vs. Usulan Baru) DOCX with mandatory draft watermark."""
+    from docx import Document
+    from docx.enum.section import WD_ORIENT
+    from docx.shared import Cm, Pt, RGBColor
+
+    doc = Document()
+    sec = doc.sections[0]
+    sec.orientation = WD_ORIENT.LANDSCAPE
+    sec.page_width, sec.page_height = Cm(29.7), Cm(21.0)
+    sec.top_margin = Cm(1.8)
+    sec.bottom_margin = Cm(1.8)
+    sec.left_margin = Cm(1.8)
+    sec.right_margin = Cm(1.8)
+
+    # Mandatory running header
+    hdr = sec.header
+    hp = hdr.paragraphs[0]
+    hrun = hp.add_run(DRAFT_WATERMARK_TEXT)
+    hrun.bold = True
+    hrun.font.size = Pt(8.5)
+    hrun.font.color.rgb = RGBColor(0xB9, 0x1C, 0x1C)
+
+    # Red Draft Notice box
+    notice_tbl = doc.add_table(rows=1, cols=1)
+    notice_tbl.style = "Table Grid"
+    ncell = notice_tbl.cell(0, 0)
+    np = ncell.paragraphs[0]
+    nrun = np.add_run(
+        f"{DRAFT_WATERMARK_TEXT}\n"
+        "Dokumen Matriks Sandingan ini merupakan usulan kajian perubahan dan belum disahkan."
+    )
+    nrun.bold = True
+    nrun.font.size = Pt(9.5)
+    nrun.font.color.rgb = RGBColor(0x99, 0x1B, 0x1B)
+
+    title = str(run_data.get("title") or "Matriks Sandingan Revisi SOP")
+    doc.add_heading(f"Matriks Sandingan & Kajian Perubahan: {title}", level=1)
+
+    # Section 1: Ringkasan Kajian Perubahan Regulasi
+    doc.add_heading("1. Ringkasan Kajian Perubahan Regulasi", level=2)
+    reg_changes = run_data.get("regulatory_changes_summary") or []
+    t1 = doc.add_table(rows=1, cols=4)
+    t1.style = "Table Grid"
+    for idx, htext in enumerate(["Jenis Perubahan", "Ketentuan Lama", "Ketentuan Baru", "Dasar Regulasi"]):
+        t1.rows[0].cells[idx].text = htext
+    for rc in reg_changes:
+        row_cells = t1.add_row().cells
+        row_cells[0].text = str(rc.get("change_type") or "-")
+        row_cells[1].text = str(rc.get("old_provision") or "-")
+        row_cells[2].text = str(rc.get("new_provision") or "-")
+        row_cells[3].text = str(rc.get("basis") or "-")
+
+    # Section 2: Matriks Sandingan (Lama vs. Usulan Baru)
+    doc.add_heading("2. Matriks Sandingan Ketentuan (Lama vs. Usulan Baru)", level=2)
+    revisions = run_data.get("revisions") or []
+    t2 = doc.add_table(rows=1, cols=5)
+    t2.style = "Table Grid"
+    for idx, htext in enumerate(
+        ["Bagian SOP", "Ketentuan Lama", "Usulan Ketentuan Baru", "Dasar Regulasi", "Alasan Perubahan"]
+    ):
+        t2.rows[0].cells[idx].text = htext
+    for rev in revisions:
+        row_cells = t2.add_row().cells
+        row_cells[0].text = str(rev.get("section_title") or rev.get("section_id") or "-")
+        row_cells[1].text = str(rev.get("before_text") or "-")
+        row_cells[2].text = str(rev.get("after_text") or rev.get("proposed_redaction") or "-")
+        row_cells[3].text = f"{rev.get('old_regulation_ref') or '-'} -> {rev.get('new_regulation_ref') or '-'}"
+        row_cells[4].text = str(rev.get("change_reason") or "-")
+
+    # Section 3: Blok Persetujuan / Paraf
+    doc.add_heading("3. Blok Persetujuan / Paraf (Placeholder)", level=2)
+    t3 = doc.add_table(rows=2, cols=3)
+    t3.style = "Table Grid"
+    for idx, htext in enumerate(["Disusun Oleh", "Diperiksa Oleh", "Disetujui Oleh"]):
+        t3.rows[0].cells[idx].text = htext
+        t3.rows[1].cells[idx].text = "\n\n(Nama / Jabatan / Tanggal)"
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
