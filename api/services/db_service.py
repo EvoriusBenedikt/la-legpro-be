@@ -30,6 +30,75 @@ DEFAULT_TAXONOMY = [
 ]
 
 
+# Auto-discover numbered SQL migrations >= 052 on startup (tracked in
+# schema_migrations so each file runs exactly once across restarts/replicas).
+_MIN_STARTUP_MIGRATION = 52
+_MIGRATION_LOCK_KEY = 731904258
+
+
+def _discover_startup_migrations(migrations_dir: str) -> list[str]:
+    files: list[tuple[int, str]] = []
+    for name in os.listdir(migrations_dir):
+        if not name.endswith(".sql"):
+            continue
+        prefix = name.split("_", 1)[0]
+        if prefix.isdigit() and int(prefix) >= _MIN_STARTUP_MIGRATION:
+            files.append((int(prefix), name))
+    files.sort(key=lambda item: (item[0], item[1]))
+    return [name for _, name in files]
+
+
+def _apply_startup_migrations() -> None:
+    """Apply pending SQL migrations (>= 052) in order, exactly once."""
+    migrations_dir = os.path.join(BASE_DIR, "migrations")
+    if not os.path.isdir(migrations_dir):
+        print(f"Warning: migrations directory not found at {migrations_dir}")
+        return
+
+    candidates = _discover_startup_migrations(migrations_dir)
+    if not candidates:
+        return
+
+    with pg_service.get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK_KEY,))
+        try:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS schema_migrations (
+                            name       TEXT PRIMARY KEY,
+                            applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                        )
+                        """
+                    )
+                    cur.execute("SELECT name FROM schema_migrations")
+                    applied = {row["name"] for row in cur.fetchall()}
+
+            for filename in candidates:
+                if filename in applied:
+                    continue
+                path = os.path.join(migrations_dir, filename)
+                if not os.path.isfile(path):
+                    continue
+                with open(path, "r", encoding="utf-8") as fh:
+                    sql = fh.read()
+                print(f"Applying startup migration: {filename}")
+                with conn.transaction():
+                    with conn.cursor() as cur:
+                        cur.execute(sql)
+                        cur.execute(
+                            "INSERT INTO schema_migrations (name) VALUES (%s) "
+                            "ON CONFLICT (name) DO NOTHING",
+                            (filename,),
+                        )
+                print(f"Applied startup migration: {filename}")
+        finally:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+
+
 # ── Init DB for metadata ────────────────────────────────────────────────────
 def init_main_db():
     """Verify PostgreSQL is reachable and seed the default taxonomy if empty.
@@ -175,6 +244,12 @@ def init_main_db():
         )
     except Exception as e:
         print(f"Warning: ai_qa_audit_logs schema ensure: {e}")
+
+    # Apply pending numbered SQL migrations (>= 052) tracked in schema_migrations
+    try:
+        _apply_startup_migrations()
+    except Exception as e:
+        print(f"Warning: startup migrations failed: {e}")
 
 
 def log_audit(
