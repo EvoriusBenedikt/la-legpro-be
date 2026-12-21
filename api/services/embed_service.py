@@ -49,8 +49,15 @@ def _get_embed_session() -> requests.Session:
 def _get_api_config() -> tuple[str, str, str]:
     """Read remote embedding configuration at call time from environment."""
     model = os.environ.get("EMBEDDING_MODEL", "").strip()
-    base_url = os.environ.get("MODEL_BASE_URL", "").strip().rstrip("/")
-    api_key = os.environ.get("MODEL_API_KEY", "").strip()
+    # Dedicated embedding endpoint/key take precedence; fall back to the shared LLM ones.
+    base_url = (
+        os.environ.get("EMBEDDING_BASE_URL", "").strip()
+        or os.environ.get("MODEL_BASE_URL", "").strip()
+    ).rstrip("/")
+    api_key = (
+        os.environ.get("EMBEDDING_API_KEY", "").strip()
+        or os.environ.get("MODEL_API_KEY", "").strip()
+    )
     return model, base_url, api_key
 
 

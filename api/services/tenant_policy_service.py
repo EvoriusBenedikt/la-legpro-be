@@ -212,21 +212,24 @@ def add_golden_template(
     extracted_text: str,
     actor_id: str,
 ) -> dict[str, Any]:
-    clean_name = (name or "").strip()
+    clean_name = (name or "").replace("\x00", "").strip()
     if not clean_name:
         raise HTTPException(status_code=400, detail="Template name is required")
+    clean_contract_type = (contract_type or "").replace("\x00", "").strip() or None
+    clean_filename = (filename or "").replace("\x00", "")
+    clean_text = (extracted_text or "").replace("\x00", "")
     tpl_id = f"gtpl-{uuid.uuid4().hex[:12]}"
     pg_service.execute(
         "INSERT INTO tenant_golden_templates (id, company_id, name, contract_type, filename, extracted_text, uploaded_by) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (tpl_id, company_id, clean_name, (contract_type or "").strip() or None, filename, extracted_text or "", actor_id),
+        (tpl_id, company_id, clean_name, clean_contract_type, clean_filename, clean_text, actor_id),
     )
     return {
         "id": tpl_id,
         "name": clean_name,
-        "contract_type": (contract_type or "").strip() or None,
-        "filename": filename,
-        "char_count": len(extracted_text or ""),
+        "contract_type": clean_contract_type,
+        "filename": clean_filename,
+        "char_count": len(clean_text),
     }
 
 

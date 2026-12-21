@@ -97,10 +97,33 @@ async def api_upload_golden_template(
     if file is not None:
         raw_bytes = await file.read()
         if not text_content:
+            lower_name = (filename or "").lower()
             try:
-                text_content = raw_bytes.decode("utf-8", errors="ignore")[:50000]
+                if lower_name.endswith(".pdf"):
+                    import fitz
+                    doc = fitz.open(stream=raw_bytes, filetype="pdf")
+                    try:
+                        text_content = "\n\n".join(
+                            (doc.load_page(i).get_text("text") or "") for i in range(len(doc))
+                        )
+                    finally:
+                        doc.close()
+                elif lower_name.endswith(".docx"):
+                    import io
+                    from docx import Document
+                    doc = Document(io.BytesIO(raw_bytes))
+                    parts = [p.text for p in doc.paragraphs if p.text.strip()]
+                    for tbl in doc.tables:
+                        for row in tbl.rows:
+                            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                            if cells:
+                                parts.append(" | ".join(cells))
+                    text_content = "\n".join(parts)
+                else:
+                    text_content = raw_bytes.decode("utf-8", errors="ignore")
             except Exception:
-                text_content = ""
+                text_content = raw_bytes.decode("utf-8", errors="ignore")
+            text_content = text_content.replace("\x00", "")[:50000]
     res = add_golden_template(
         tenant["id"],
         name=name,
