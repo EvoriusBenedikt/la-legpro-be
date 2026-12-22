@@ -196,7 +196,7 @@ ALLOWED_ORIGINS = [
     o.strip()
     for o in os.getenv(
         "ALLOWED_ORIGINS",
-        "https://legal-analyzer.lintasarta.dev,http://localhost:5173,http://localhost:3000,http://localhost",
+        "https://legal-analyzer.lintasarta.dev,http://localhost:5173,http://localhost:5174,http://localhost:3000,http://localhost",
     ).split(",")
     if o.strip()
 ]
